@@ -47,6 +47,7 @@ class TweaksKompass : JavaPlugin() {
     private var petTweaksListener: PetTweaksListener? = null
     private var entityTweaksListener: EntityTweaksListener? = null
     private var trimListener: ArmorTrimListener? = null
+    private var tridentAttributeListener: TridentAttributeListener? = null
 
     // Managers
     lateinit var surfaceSpawnManager: SurfaceSpawnManager
@@ -133,13 +134,15 @@ class TweaksKompass : JavaPlugin() {
 
         // 7. Trident Combat & Utility
         if (config.getBoolean("trident-settings.enabled", true)) {
-            pm.registerEvents(TridentAttributeListener(), this)
+            tridentAttributeListener = TridentAttributeListener(this).also { pm.registerEvents(it, this) }
             pm.registerEvents(TridentRiptideListener(this), this)
             pm.registerEvents(TridentChannelingListener(this), this)
             pm.registerEvents(TridentDamageListener(this), this)
             pm.registerEvents(TridentHandlingListener(this), this)
             pm.registerEvents(RangedLootingListener(), this)
             pm.registerEvents(TridentAnvilListener(), this)
+
+
         }
 
         // 8. Spear Combat
@@ -331,6 +334,7 @@ class TweaksKompass : JavaPlugin() {
         customArrowVelocities.clear()
         customArrowVelocitiesByEntityId.clear()
         AnvilPacketListener.preparing.clear()
+        tridentAttributeListener?.cleanupAllPlayers()
         PacketEvents.getAPI().terminate()
         logger.info("TweaksKompass disabled.")
     }
@@ -389,6 +393,7 @@ class TweaksKompass : JavaPlugin() {
             shulkerRespawnListener?.reloadConfig()
             petTweaksListener?.reloadConfig()
             entityTweaksListener?.reloadConfig()
+            tridentAttributeListener?.reloadConfig()
             trimListener?.reloadConfig()
             endPhantomManager?.let {
                 it.reloadConfig()
