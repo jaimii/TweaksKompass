@@ -1,6 +1,7 @@
 package project.kompass.tweakskompass.dragon
 
 import org.bukkit.Bukkit
+import org.bukkit.NamespacedKey
 import org.bukkit.Statistic
 import org.bukkit.configuration.file.YamlConfiguration
 import org.bukkit.entity.EntityType
@@ -14,29 +15,42 @@ import java.util.concurrent.ConcurrentHashMap
 class SurfaceSpawnManager(private val plugin: TweaksKompass) {
 
     private val playerdataFolder = File(plugin.dataFolder, "playerdata")
+    private val freeTheEndKey = NamespacedKey.minecraft("end/kill_dragon")
 
-    // In-memory set: only contains players who have killed the dragon AND have suppression toggled on
     private val activeSuppression = ConcurrentHashMap.newKeySet<UUID>()
 
     init {
         if (!playerdataFolder.exists()) {
             playerdataFolder.mkdirs()
         }
+        for (player in Bukkit.getOnlinePlayers()) {
+            loadPlayer(player)
+        }
     }
 
-    // Nanosecond fast-exit: If nobody has suppression active, mob spawning is 100% untouched
     fun hasAnyActive(): Boolean = activeSuppression.isNotEmpty()
 
     fun isSuppressed(uuid: UUID): Boolean = activeSuppression.contains(uuid)
+
+    fun hasDefeatedDragon(player: Player): Boolean {
+        if (player.isOp) return true
+        if (player.getStatistic(Statistic.KILL_ENTITY, EntityType.ENDER_DRAGON) > 0) return true
+
+        val adv = Bukkit.getAdvancement(freeTheEndKey)
+        if (adv != null && player.getAdvancementProgress(adv).isDone) {
+            return true
+        }
+        return false
+    }
 
     fun loadPlayer(player: Player) {
         val file = File(playerdataFolder, "${player.uniqueId}.yml")
         val config = YamlConfiguration.loadConfiguration(file)
 
         val isSuppressionToggled = config.getBoolean("surface-spawn-suppression", true)
-        val hasKilledDragon = player.getStatistic(Statistic.KILL_ENTITY, EntityType.ENDER_DRAGON) > 0 || player.isOp
+        val qualified = hasDefeatedDragon(player)
 
-        if (isSuppressionToggled && hasKilledDragon) {
+        if (isSuppressionToggled && qualified) {
             activeSuppression.add(player.uniqueId)
         } else {
             activeSuppression.remove(player.uniqueId)
@@ -50,9 +64,7 @@ class SurfaceSpawnManager(private val plugin: TweaksKompass) {
     }
 
     fun setSuppression(player: Player, enabled: Boolean) {
-        val hasKilledDragon = player.getStatistic(Statistic.KILL_ENTITY, EntityType.ENDER_DRAGON) > 0 || player.isOp
-
-        if (enabled && hasKilledDragon) {
+        if (enabled && hasDefeatedDragon(player)) {
             activeSuppression.add(player.uniqueId)
         } else {
             activeSuppression.remove(player.uniqueId)

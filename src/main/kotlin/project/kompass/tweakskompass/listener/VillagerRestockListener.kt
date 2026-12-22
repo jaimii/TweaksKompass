@@ -7,13 +7,18 @@ import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
 import org.bukkit.event.entity.VillagerAcquireTradeEvent
+import org.bukkit.event.inventory.InventoryOpenEvent
 import org.bukkit.event.player.PlayerInteractEntityEvent
 import org.bukkit.inventory.EquipmentSlot
+import org.bukkit.inventory.MerchantInventory
 import project.kompass.tweakskompass.TweaksKompass
 
 class VillagerRestockListener(private val plugin: TweaksKompass) : Listener {
 
-    // Pre-cached config flags eliminate YAML lookups during player trading
+    companion object {
+        private const val UNLIMITED_MAX_USES = 999_999
+    }
+
     private var isEnabled = true
     private var midTradeRestock = true
     private var openGuiRestock = true
@@ -25,11 +30,12 @@ class VillagerRestockListener(private val plugin: TweaksKompass) : Listener {
     }
 
     fun reloadConfig() {
-        isEnabled = plugin.config.getBoolean("villager-restock.enabled", true)
-        midTradeRestock = plugin.config.getBoolean("villager-restock.mid-trade-restock", true)
-        openGuiRestock = plugin.config.getBoolean("villager-restock.open-gui-restock", true)
-        includeWanderingTraders = plugin.config.getBoolean("villager-restock.include-wandering-traders", true)
-        clearPriceInflation = plugin.config.getBoolean("villager-restock.clear-price-inflation", false)
+        val cfg = plugin.config
+        isEnabled = cfg.getBoolean("villager-restock.enabled", true)
+        midTradeRestock = cfg.getBoolean("villager-restock.mid-trade-restock", true)
+        openGuiRestock = cfg.getBoolean("villager-restock.open-gui-restock", true)
+        includeWanderingTraders = cfg.getBoolean("villager-restock.include-wandering-traders", true)
+        clearPriceInflation = cfg.getBoolean("villager-restock.clear-price-inflation", false)
     }
 
     private fun shouldProcess(merchant: AbstractVillager): Boolean {
@@ -45,54 +51,74 @@ class VillagerRestockListener(private val plugin: TweaksKompass) : Listener {
                 recipe.uses = 0
                 changed = true
             }
+            // Raising maxUses ensures bulk Shift-Click trading (especially on Wandering Traders) never locks out
+            if (midTradeRestock && recipe.maxUses < UNLIMITED_MAX_USES) {
+                recipe.maxUses = UNLIMITED_MAX_USES
+                changed = true
+            }
             if (clearPriceInflation && recipe.demand > 0) {
                 recipe.demand = 0
                 changed = true
             }
         }
 
-        // Only commit updates to the entity if a modification actually occurred
         if (changed) {
             merchant.recipes = recipes
         }
     }
 
-    // 1. Instant restock when opening the trade menu
+    // 1. Instant restock when right-clicking a Villager or Wandering Trader
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     fun onVillagerInteract(event: PlayerInteractEntityEvent) {
         if (event.hand != EquipmentSlot.HAND) return
         if (!isEnabled || !openGuiRestock) return
 
-        val villager = event.rightClicked as? AbstractVillager ?: return
-        if (!shouldProcess(villager)) return
+        val merchant = event.rightClicked as? AbstractVillager ?: return
+        if (!shouldProcess(merchant)) return
 
-        restockRecipes(villager)
+        restockRecipes(merchant)
     }
 
-    // 2. Instant restock while actively trading (prevents lockouts during bulk trades)
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    // 2. Catch any trade GUI opens (including Wandering Traders opened via off-hand or plugins)
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    fun onMerchantInventoryOpen(event: InventoryOpenEvent) {
+        if (!isEnabled || !openGuiRestock) return
+        val merchantInv = event.inventory as? MerchantInventory ?: return
+        val merchant = merchantInv.merchant as? AbstractVillager ?: return
+        if (!shouldProcess(merchant)) return
+
+        restockRecipes(merchant)
+    }
+
+    // 3. Prevent trade uses from ever incrementing during active trades (Villagers & Wandering Traders)
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     fun onPlayerTrade(event: PlayerTradeEvent) {
         if (!isEnabled || !midTradeRestock) return
 
+        val merchant = event.villager
+        if (!shouldProcess(merchant)) return
+
+        // Stops vanilla from incrementing uses after this event returns
+        event.setIncreaseTradeUses(false)
         event.trade.uses = 0
 
         if (clearPriceInflation) {
             event.trade.demand = 0
         }
-
-        val villager = event.villager
-        if (villager is AbstractVillager && shouldProcess(villager)) {
-            restockRecipes(villager)
-        }
     }
 
-    // 3. Ensure newly unlocked trades on villager level-up start with 0 uses
+    // 4. Newly unlocked trades start unlimited and at 0 uses
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     fun onAcquireTrade(event: VillagerAcquireTradeEvent) {
         if (!isEnabled) return
+        val merchant = event.entity
+        if (!shouldProcess(merchant)) return
 
         val recipe = event.recipe
         recipe.uses = 0
+        if (midTradeRestock) {
+            recipe.maxUses = UNLIMITED_MAX_USES
+        }
         event.recipe = recipe
     }
 }

@@ -2,10 +2,8 @@ package project.kompass.tweakskompass
 
 import com.github.retrooper.packetevents.PacketEvents
 import io.github.retrooper.packetevents.factory.spigot.SpigotPacketEventsBuilder
-import org.bukkit.Statistic
 import org.bukkit.command.Command
 import org.bukkit.command.CommandSender
-import org.bukkit.entity.EntityType
 import org.bukkit.entity.Player
 import org.bukkit.plugin.java.JavaPlugin
 import org.bukkit.util.Vector
@@ -25,13 +23,12 @@ import project.kompass.tweakskompass.invisibility.InvisibilityManager
 import project.kompass.tweakskompass.invisibility.InvisibilityPacketListener
 import project.kompass.tweakskompass.leash.*
 import project.kompass.tweakskompass.listener.*
-import project.kompass.tweakskompass.listener.PetTweaksListener
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 class TweaksKompass : JavaPlugin() {
 
-    // Movement, Combat & World Handlers
+    // Reloadable Listeners & Handlers
     private var speedLimiter: ElytraSpeedLimiterListener? = null
     private var speedometer: ElytraSpeedometerListener? = null
     private var boostJumpHandler: ElytraBoostJumpListener? = null
@@ -48,6 +45,8 @@ class TweaksKompass : JavaPlugin() {
     private var entityTweaksListener: EntityTweaksListener? = null
     private var trimListener: ArmorTrimListener? = null
     private var tridentAttributeListener: TridentAttributeListener? = null
+    private var surfaceSpawnListener: SurfaceSpawnListener? = null
+    private var richTextSignBookListener: RichTextSignBookListener? = null
 
     // Managers
     lateinit var surfaceSpawnManager: SurfaceSpawnManager
@@ -85,6 +84,10 @@ class TweaksKompass : JavaPlugin() {
         loadCachedArrowMultipliers()
 
         PacketEvents.getAPI().init()
+
+        // Register Tab Completion for /twk and /surfacespawn
+        getCommand("twk")?.setTabCompleter(this)
+        getCommand("surfacespawn")?.setTabCompleter(this)
 
         val pm = server.pluginManager
 
@@ -141,8 +144,6 @@ class TweaksKompass : JavaPlugin() {
             pm.registerEvents(TridentHandlingListener(this), this)
             pm.registerEvents(RangedLootingListener(), this)
             pm.registerEvents(TridentAnvilListener(), this)
-
-
         }
 
         // 8. Spear Combat
@@ -279,14 +280,15 @@ class TweaksKompass : JavaPlugin() {
             pm.registerEvents(LootingShearsListener(), this)
         }
 
-        // 25. Tool & Mining Tweaks
+        // 25. Tool, Mining & Silk Touch Sign Tweaks
         if (config.getBoolean("tool-block-tweaks.enabled", true)) {
             pm.registerEvents(ToolBlockTweaksListener(this), this)
+            pm.registerEvents(SilkTouchSignListener(this), this)
         }
 
         // 26. Dragon Surface Spawn Suppression
         surfaceSpawnManager = SurfaceSpawnManager(this)
-        pm.registerEvents(SurfaceSpawnListener(this, surfaceSpawnManager), this)
+        surfaceSpawnListener = SurfaceSpawnListener(this, surfaceSpawnManager).also { pm.registerEvents(it, this) }
 
         // 27. Minecart Speed & Corner Fix
         if (config.getBoolean("minecart-settings.enabled", true)) {
@@ -319,10 +321,16 @@ class TweaksKompass : JavaPlugin() {
             }
         }
 
+        // 32. Rich Signs (Paper 26.3 Native Dialog Editor) & Book & Quill Formatting
+        if (config.getBoolean("rich-text-formatting.enabled", true)) {
+            richTextSignBookListener = RichTextSignBookListener(this).also { pm.registerEvents(it, this) }
+        }
+
         logger.info("TweaksKompass v1.6 loaded for Paper 26.3.")
     }
 
     override fun onDisable() {
+        tridentAttributeListener?.cleanupAllPlayers()
         if (::arrowTrackingManager.isInitialized) {
             arrowTrackingManager.stop()
         }
@@ -334,7 +342,6 @@ class TweaksKompass : JavaPlugin() {
         customArrowVelocities.clear()
         customArrowVelocitiesByEntityId.clear()
         AnvilPacketListener.preparing.clear()
-        tridentAttributeListener?.cleanupAllPlayers()
         PacketEvents.getAPI().terminate()
         logger.info("TweaksKompass disabled.")
     }
@@ -359,83 +366,124 @@ class TweaksKompass : JavaPlugin() {
     }
 
     override fun onCommand(sender: CommandSender, command: Command, label: String, args: Array<out String>): Boolean {
-        if (!command.name.equals("tweakskompass", ignoreCase = true)) return false
+        val cmdName = command.name.lowercase()
 
-        if (args.isEmpty()) {
-            sender.sendRichMessage("<gold>TweaksKompass v1.6</gold> <gray>by JustJaimii</gray>")
-            sender.sendRichMessage("<yellow>/tweakskompass reload</yellow> <gray>- Reload configuration</gray>")
-            if (sender is Player) {
-                sender.sendRichMessage("<yellow>/tweakskompass surfacespawn [toggle|on|off]</yellow> <gray>- Toggle surface mob spawning</gray>")
-            }
-            return true
+        // 1. Standalone /surfacespawn [toggle|on|off]
+        if (cmdName == "surfacespawn") {
+            return handleSurfaceSpawnCommand(sender, args.firstOrNull())
         }
 
-        if (args[0].equals("reload", ignoreCase = true)) {
-            if (!sender.isOp && !sender.hasPermission("tweakskompass.admin")) {
-                sender.sendRichMessage("<red>You must be a server operator to execute this command.</red>")
-                return true
-            }
-            reloadConfig()
-            if (::customFoodManager.isInitialized) {
-                customFoodManager.reload()
-            }
-            loadCachedArrowMultipliers()
-            speedLimiter?.updateValues()
-            speedometer?.updateValues()
-            boostJumpHandler?.updateValues()
-            bombingHandler?.updateValues()
-            sieveListener?.reloadConfig()
-            leafDecayListener?.reloadConfig()
-            voidTeleportListener?.reloadConfig()
-            minecartSpeedListener?.reloadConfig()
-            upwardKnockbackListener?.reloadConfig()
-            threatTableListener?.reloadConfig()
-            shulkerRespawnListener?.reloadConfig()
-            petTweaksListener?.reloadConfig()
-            entityTweaksListener?.reloadConfig()
-            tridentAttributeListener?.reloadConfig()
-            trimListener?.reloadConfig()
-            endPhantomManager?.let {
-                it.reloadConfig()
-                it.startTasks()
-            }
-            sender.sendRichMessage("<green>[TweaksKompass] Configuration reloaded successfully.</green>")
-            return true
-        }
-
-        if (args[0].equals("surfacespawn", ignoreCase = true)) {
-            val player = sender as? Player ?: run {
-                sender.sendMessage("This command can only be used by players.")
-                return true
-            }
-
-            val hasKilledDragon = player.getStatistic(Statistic.KILL_ENTITY, EntityType.ENDER_DRAGON) > 0
-            if (!hasKilledDragon && !player.isOp) {
-                player.sendRichMessage("<red>You must defeat the Ender Dragon to unlock surface spawn suppression!</red>")
-                return true
-            }
-
-            val current = surfaceSpawnManager.isSuppressed(player.uniqueId)
-            val newState = if (args.size > 1) {
-                when (args[1].lowercase()) {
-                    "on", "enable", "suppress" -> true
-                    "off", "disable", "unsuppress" -> false
-                    else -> !current
+        // 2. Shortened Central Command /twk (alias: /tweakskompass)
+        if (cmdName == "twk") {
+            if (args.isEmpty()) {
+                sender.sendRichMessage("<gold>TweaksKompass v1.6</gold> <gray>by JustJaimii</gray>")
+                if (sender.isOp || sender.hasPermission("tweakskompass.admin")) {
+                    sender.sendRichMessage("<yellow>/twk reload</yellow> <gray>- Reload configuration</gray>")
                 }
-            } else {
-                !current
+                if (sender is Player) {
+                    sender.sendRichMessage("<yellow>/surfacespawn [toggle|on|off]</yellow> <gray>- Toggle surface mob spawning</gray>")
+                }
+                return true
             }
 
-            surfaceSpawnManager.setSuppression(player, newState)
-
-            if (newState) {
-                player.sendRichMessage("<green>Surface hostile mob spawns are now <bold>SUPPRESSED</bold> around you.</green>")
-            } else {
-                player.sendRichMessage("<yellow>Surface hostile mob spawns are now <bold>ALLOWED</bold> around you.</yellow>")
+            if (args[0].equals("reload", ignoreCase = true)) {
+                if (!sender.isOp && !sender.hasPermission("tweakskompass.admin")) {
+                    sender.sendRichMessage("<red>You must be a server operator to execute this command.</red>")
+                    return true
+                }
+                reloadConfig()
+                if (::customFoodManager.isInitialized) customFoodManager.reload()
+                loadCachedArrowMultipliers()
+                speedLimiter?.updateValues()
+                speedometer?.updateValues()
+                boostJumpHandler?.updateValues()
+                bombingHandler?.updateValues()
+                sieveListener?.reloadConfig()
+                leafDecayListener?.reloadConfig()
+                voidTeleportListener?.reloadConfig()
+                minecartSpeedListener?.reloadConfig()
+                upwardKnockbackListener?.reloadConfig()
+                threatTableListener?.reloadConfig()
+                shulkerRespawnListener?.reloadConfig()
+                petTweaksListener?.reloadConfig()
+                entityTweaksListener?.reloadConfig()
+                trimListener?.reloadConfig()
+                tridentAttributeListener?.reloadConfig()
+                surfaceSpawnListener?.reloadConfig()
+                richTextSignBookListener?.reloadConfig()
+                endPhantomManager?.let {
+                    it.reloadConfig()
+                    it.startTasks()
+                }
+                sender.sendRichMessage("<green>[TweaksKompass] Configuration reloaded successfully.</green>")
+                return true
             }
-            return true
+
+            if (args[0].equals("surfacespawn", ignoreCase = true)) {
+                return handleSurfaceSpawnCommand(sender, args.getOrNull(1))
+            }
         }
 
         return false
+    }
+
+    private fun handleSurfaceSpawnCommand(sender: CommandSender, modeArg: String?): Boolean {
+        val player = sender as? Player ?: run {
+            sender.sendMessage("This command can only be used by players.")
+            return true
+        }
+
+        if (!surfaceSpawnManager.hasDefeatedDragon(player)) {
+            player.sendRichMessage("<red>You must defeat the Ender Dragon to unlock surface spawn suppression!</red>")
+            return true
+        }
+
+        val current = surfaceSpawnManager.isSuppressed(player.uniqueId)
+        val newState = when (modeArg?.lowercase()) {
+            "on", "enable", "suppress" -> true
+            "off", "disable", "unsuppress" -> false
+            else -> !current
+        }
+
+        surfaceSpawnManager.setSuppression(player, newState)
+
+        if (newState) {
+            player.sendRichMessage("<green>Surface hostile mob spawns are now <bold>SUPPRESSED</bold> around you.</green>")
+        } else {
+            player.sendRichMessage("<yellow>Surface hostile mob spawns are now <bold>ALLOWED</bold> around you.</yellow>")
+        }
+        return true
+    }
+
+    override fun onTabComplete(
+        sender: CommandSender,
+        command: Command,
+        alias: String,
+        args: Array<out String>
+    ): List<String> {
+        val cmdName = command.name.lowercase()
+        val surfaceOptions = listOf("toggle", "on", "off")
+
+        if (cmdName == "surfacespawn") {
+            if (args.size == 1) {
+                return surfaceOptions.filter { it.startsWith(args[0], ignoreCase = true) }
+            }
+            return emptyList()
+        }
+
+        if (cmdName == "twk") {
+            if (args.size == 1) {
+                val subs = mutableListOf("surfacespawn")
+                if (sender.isOp || sender.hasPermission("tweakskompass.admin")) {
+                    subs.add("reload")
+                }
+                return subs.filter { it.startsWith(args[0], ignoreCase = true) }
+            }
+            if (args.size == 2 && args[0].equals("surfacespawn", ignoreCase = true)) {
+                return surfaceOptions.filter { it.startsWith(args[1], ignoreCase = true) }
+            }
+        }
+
+        return emptyList()
     }
 }

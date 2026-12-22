@@ -87,14 +87,14 @@ arrow-settings:
   # Speed multipliers applied to arrows shot by specific entity types.
   multipliers:
     GLOBAL: 1.0 # Multiplier applied on top of entity-specific values below
-    PLAYER: 1.0
-    SKELETON: 1.5
-    STRAY: 1.5
-    BOGGED: 1.5
-    PARCHED: 1.5
-    PILLAGER: 1.4
-    PIGLIN: 1.4
-    ILLUSIONER: 1.5
+    PLAYER: 1.7
+    SKELETON: 1.7
+    STRAY: 1.7
+    BOGGED: 1.7
+    PARCHED: 1.7
+    PILLAGER: 2.0
+    PIGLIN: 2.0
+    ILLUSIONER: 2.5
 
 # =========================================================================
 # 4. BETTER BOATS
@@ -254,7 +254,7 @@ custom-armor-durability:
   # Multiplier applied directly to raw durability damage.
   # - Set to 1.0 for vanilla durability loss.
   # - Set to 0.2 to only take 20% durability damage (armor lasts 5x longer).
-  multiplier: 0.2
+  multiplier: 0.5
   # Flat integer added or subtracted after the multiplier.
   # - Negative values (e.g., -1) act as "Damage Negation" against weak hits.
   # - Positive values (e.g., 1) add extra wear-and-tear per hit.
@@ -300,10 +300,11 @@ custom-foods:
       Command: []
     BEETROOT_SOUP:
       FoodLevel: 6
-      Saturation: 7.2
+      Saturation: 12.0
       InstantEat: false
-      PotionEffect: []
-      Command: []
+      PotionEffect:
+        - "REGENERATION:2:10:1.0"
+        - "SATURATION:1:10:1.0"
     BREAD:
       FoodLevel: 5
       Saturation: 6.0
@@ -314,7 +315,8 @@ custom-foods:
       FoodLevel: 2
       Saturation: 0.4
       InstantEat: false
-      PotionEffect: []
+      PotionEffect:
+        - "SPEED:2:30:1.0"
       Command: []
     CARROT:
       FoodLevel: 3
@@ -380,11 +382,11 @@ custom-foods:
       FoodLevel: 2
       Saturation: 0.5
       InstantEat: false
-      PotionEffect: []
-      Command: []
+      PotionEffect:
+        - "SPEED:1:5:1.0"
     DRIED_KELP:
       FoodLevel: 1
-      Saturation: 0.6
+      Saturation: 1.5
       InstantEat: false
       PotionEffect: []
       Command: []
@@ -393,36 +395,43 @@ custom-foods:
       Saturation: 9.6
       InstantEat: false
       PotionEffect:
-        - "ABSORPTION:4:120:1.0"
+        - "ABSORPTION:4:480:1.0"
         - "REGENERATION:2:20:1.0"
-        - "FIRE_RESISTANCE:1:300:1.0"
-        - "RESISTANCE:1:300:1.0"
+        - "SATURATION:1:20:1.0"
+        - "FIRE_RESISTANCE:1:600:1.0"
+        - "RESISTANCE:1:600:1.0"
       Command: []
     GLOW_BERRIES:
       FoodLevel: 2
-      Saturation: 0.4
+      Saturation: 1.0
       InstantEat: false
-      PotionEffect: []
+      PotionEffect:
+        - "GLOWING:1:60:1.0"
       Command: []
     GOLDEN_APPLE:
       FoodLevel: 4
       Saturation: 9.6
       InstantEat: false
       PotionEffect:
-        - "ABSORPTION:1:120:1.0"
-        - "REGENERATION:2:5:1.0"
+        - "ABSORPTION:1:240:1.0"
+        - "REGENERATION:1:20:1.0"
+        - "SATURATION:1:5:1.0"
       Command: []
     GOLDEN_CARROT:
       FoodLevel: 6
-      Saturation: 14.4
+      Saturation: 15.0
       InstantEat: false
-      PotionEffect: []
+      PotionEffect:
+        - "ABSORPTION:1:60:1.0"
+        - "REGENERATION:1:5:1.0"
       Command: []
     HONEY_BOTTLE:
       FoodLevel: 6
-      Saturation: 1.2
+      Saturation: 15.0
       InstantEat: false
-      PotionEffect: []
+      PotionEffect:
+        - "ABSORPTION:1:300:1.0"
+        - "REGENERATION:1:20:1.0"
       Command: []
     MELON_SLICE:
       FoodLevel: 2
@@ -432,9 +441,11 @@ custom-foods:
       Command: []
     MUSHROOM_STEW:
       FoodLevel: 6
-      Saturation: 7.2
+      Saturation: 15.0
       InstantEat: false
-      PotionEffect: []
+      PotionEffect:
+        - "REGENERATION:2:20:1.0"
+        - "SATURATION:1:20:1.0"
       Command: []
     MUTTON:
       FoodLevel: 2
@@ -447,7 +458,8 @@ custom-foods:
       Saturation: 1.2
       InstantEat: false
       PotionEffect:
-        - "POISON:2:5:1.0"
+        - "POISON:2:20:1.0"
+        - "HUNGER:2:20:1.0"
       Command: []
     PORKCHOP:
       FoodLevel: 3
@@ -466,15 +478,17 @@ custom-foods:
       Saturation: 0.2
       InstantEat: false
       PotionEffect:
-        - "HUNGER:3:15:1.0"
+        - "HUNGER:3:30:1.0"
         - "POISON:2:60:1.0"
-        - "NAUSEA:1:15:1.0"
+        - "NAUSEA:1:30:1.0"
       Command: []
     PUMPKIN_PIE:
       FoodLevel: 8
-      Saturation: 4.8
+      Saturation: 12.0
       InstantEat: false
-      PotionEffect: []
+      PotionEffect:
+        - "RESISTANCE:1:60:1.0"
+        - "HASTE:1:60:1.0"
       Command: []
     RABBIT:
       FoodLevel: 2
@@ -484,16 +498,19 @@ custom-foods:
       Command: []
     RABBIT_STEW:
       FoodLevel: 10
-      Saturation: 12.0
+      Saturation: 20.0
       InstantEat: false
-      PotionEffect: []
+      PotionEffect:
+        - "REGENERATION:2:10:1.0"
+        - "JUMP_BOOST:2:120:1.0"
       Command: []
     ROTTEN_FLESH:
       FoodLevel: 4
       Saturation: 0.8
       InstantEat: false
       PotionEffect:
-        - "HUNGER:1:30:0.8"
+        - "HUNGER:1:60:0.8"
+        - "POISON:1:20:0.8"
       Command: []
     SALMON:
       FoodLevel: 2
@@ -506,19 +523,34 @@ custom-foods:
       Saturation: 3.2
       InstantEat: false
       PotionEffect:
-        - "POISON:1:4:1.0"
+        - "POISON:1:20:1.0"
       Command: []
     SWEET_BERRIES:
-      FoodLevel: 1
-      Saturation: 0.0
+      FoodLevel: 2
+      Saturation: 1.0
       InstantEat: false
-      PotionEffect: []
+      PotionEffect:
+        - "SPEED:1:5:1.0"
       Command: []
     TROPICAL_FISH:
       FoodLevel: 1
       Saturation: 0.2
       InstantEat: false
       PotionEffect: []
+      Command: []
+    NETHER_WART:
+      FoodLevel: 1
+      Saturation: 1.0
+      InstantEat: false
+      PotionEffect:
+        - "NAUSEA:1:20:1.0"
+      Command: []
+    SUGAR:
+      FoodLevel: 2
+      Saturation: 1.0
+      InstantEat: false
+      PotionEffect:
+        - "SPEED:1:5:1.0"
       Command: []
 
 # =========================================================================
@@ -529,7 +561,7 @@ dragon-surface-spawn:
   # Rewards the players with zero surface mob spawning upon killing the Ender Dragon.
   # This is toggleable through (/tweakskompass surfacespawn) for players who already freed the end.
   # Radius around the player (in blocks) where surface hostile mob spawns are suppressed:
-  suppression-radius: 96.0
+  suppression-radius: 136.0
   # Allows skeleton horse traps and their 4 skeleton riders to still spawn during thunderstorms
   allow-skeleton-traps: true
 
@@ -708,7 +740,7 @@ minecart-settings:
   enabled: true
   # Maximum minecart speed (Vanilla default is 0.4 blocks/tick ~ 8 m/s).
   # 1.0 is ~20 m/s (2.5x faster), 1.6 is ~32 m/s (4x faster).
-  max-speed: 1.0
+  max-speed: 2.5
   # Automatically patch purpur.yml's max-speed if running on a Purpur server.
   auto-patch-purpur: true
   # Corner safety: smoothly regulates speed on 90-degree turns and prevents minecarts from getting stuck
@@ -757,7 +789,22 @@ pet-tweaks:
     alert-owner: true
 
 # =========================================================================
-# 25. SHEARS LOOTING
+# 25. RICH SIGNS & BOOKS (rich-text-formatting)
+# =========================================================================
+rich-text-formatting:
+  enabled: true
+  # MiniMessage (<gradient:...>, <red>, etc.) and Bukkit '&' / '&#RRGGBB' color codes on signs
+  signs:
+    enabled: true
+    # Sneak + Right-Click an unwaxed sign with an empty hand (or Feather) to open a wide Paper 26.3 Dialog editor
+    extended-dialog-editor: true
+    max-line-length: 256
+  # MiniMessage and Bukkit '&' / '&#RRGGBB' color codes when signing a Book & Quill
+  books:
+    enabled: true
+
+# =========================================================================
+# 26. SHEARS LOOTING
 # =========================================================================
 shears-looting:
   enabled: true
@@ -765,7 +812,7 @@ shears-looting:
   allow-anvil-enchanting: true
 
 # =========================================================================
-# 26. SHIELD COMBAT SYSTEM
+# 27. SHIELD COMBAT SYSTEM
 # =========================================================================
 shield-settings:
   enabled: true
@@ -774,7 +821,7 @@ shield-settings:
   axe-disable-ticks: 100 # Cooldown applied when disabled by an axe (100 ticks = 5 seconds)
 
 # =========================================================================
-# 27. SHULKER MODULES
+# 28. SHULKER MODULES
 # =========================================================================
 shulker-colors:
   enabled: true
@@ -795,7 +842,7 @@ shulker-respawner:
   radius-between-spawns: 10.0
 
 # =========================================================================
-# 28. SNOW PHYSICS & SNOWBALL LAYERS
+# 29. SNOW PHYSICS & SNOWBALL LAYERS
 # =========================================================================
 snow-physics:
   enabled: true
@@ -807,7 +854,7 @@ snow-physics:
   convert-to-snow-block: true
 
 # =========================================================================
-# 29. SPEAR COMBAT
+# 30. SPEAR COMBAT
 # =========================================================================
 spear-settings:
   enabled: true
@@ -815,7 +862,7 @@ spear-settings:
   lunge-fast-cooldown: true
 
 # =========================================================================
-# 30. TOOL & MINING TWEAKS
+# 31. TOOL & MINING TWEAKS
 # =========================================================================
 tool-block-tweaks:
   enabled: true
@@ -823,6 +870,8 @@ tool-block-tweaks:
   budding-amethyst-silk-touch: true
   # Reinforced Deepslate drops when mined ONLY with a Netherite Pickaxe with Silk Touch
   reinforced-deepslate-silk-touch: true
+  # Any tool with Silk Touch preserves text, colors, glow, and waxed state when breaking signs & hanging signs
+  silk-touch-signs: true
   # Pickaxes mine all Glass, Stained Glass, and Panes effectively
   pickaxe-effective-glass: true
   # Pickaxes mine all light-emitting blocks (Glowstone, Sea Lanterns, Lamps, Shroomlights, Froglights) effectively
@@ -835,7 +884,7 @@ tool-block-tweaks:
   axe-effective-skulls: true
 
 # =========================================================================
-# 31. TRIDENT COMBAT & ENCHANTMENTS
+# 32. TRIDENT COMBAT & ENCHANTMENTS
 # =========================================================================
 trident-settings:
   enabled: true
@@ -860,7 +909,7 @@ trident-settings:
       end-gateway: CANCEL
 
 # =========================================================================
-# 32. TURTLE SCUTE BRUSHING
+# 33. TURTLE SCUTE BRUSHING
 # =========================================================================
 turtle-brushing:
   enabled: true
@@ -868,14 +917,14 @@ turtle-brushing:
   brush-durability-cost: 16
 
 # =========================================================================
-# 33. UPWARD KNOCKBACK
+# 34. UPWARD KNOCKBACK
 # =========================================================================
 upward-knockback:
-  enabled: true
+  enabled: false
   # Horizontal knockback multiplier (set to 0.0 for pure vertical knockback, or low like 0.15 for upward launch)
-  horizontal-multiplier: 0.15
+  horizontal-multiplier: 0.35
   # Base upward vertical velocity applied on hit
-  vertical-boost: 0.55
+  vertical-boost: 0.35
   # Multiplier applied when the attacker is sprinting
   sprint-multiplier: 1.5
   # Vertical multiplier applied on critical hits
@@ -888,7 +937,7 @@ upward-knockback:
   active-on-shield: false
 
 # =========================================================================
-# 34. VILLAGER INSTANT RESTOCK
+# 35. VILLAGER INSTANT RESTOCK
 # =========================================================================
 villager-restock:
   enabled: true
@@ -906,7 +955,7 @@ villager-restock:
   clear-price-inflation: false
 
 # =========================================================================
-# 35. VOID TELEPORT
+# 36. VOID TELEPORT
 # =========================================================================
 void-teleport:
   enabled: true
@@ -930,7 +979,7 @@ void-teleport:
   message: "<gradient:#4facfe:#00f2fe>You plunge through the cosmic void, falling into the Overworld skies!</gradient>"
 
 # =========================================================================
-# 36. WIND CHARGE & WIND BURST
+# 37. WIND CHARGE & WIND BURST
 # =========================================================================
 wind-charge:
   enabled: true

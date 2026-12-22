@@ -19,15 +19,19 @@ import project.kompass.tweakskompass.TweaksKompass
 import project.kompass.tweakskompass.util.TridentUtil
 import project.kompass.tweakskompass.util.isSpear
 import project.kompass.tweakskompass.util.isTrident
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 class TridentAttributeListener(private val plugin: TweaksKompass) : Listener {
 
     companion object {
-        // Vanilla Trident effective attack speed is 1.1 (Player base 4.0 + Trident -2.9)
         private const val VANILLA_TRIDENT_ATTACK_SPEED = 1.1
         private const val LUNGE_COOLDOWN_TICKS = 6.0
         private const val LUNGE_ATTACK_SPEED = 20.0 / LUNGE_COOLDOWN_TICKS
     }
+
+    // Fast-exit set: avoids 3 attribute lookups whenever a player isn't holding a Trident or Spear
+    private val activeModifiedPlayers = ConcurrentHashMap.newKeySet<UUID>()
 
     private var isTridentEnabled = true
     private var tridentReach = 4.5
@@ -47,20 +51,23 @@ class TridentAttributeListener(private val plugin: TweaksKompass) : Listener {
                 cfg.getBoolean("spear-settings.lunge-fast-cooldown", true)
 
         for (player in Bukkit.getOnlinePlayers()) {
-            refreshHeldAttributes(player)
+            forceResetAttributes(player)
+            applyForItem(player, player.inventory.itemInMainHand)
         }
     }
 
     fun cleanupAllPlayers() {
         for (player in Bukkit.getOnlinePlayers()) {
-            resetAttributes(player)
+            forceResetAttributes(player)
         }
+        activeModifiedPlayers.clear()
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     fun onPlayerJoin(event: PlayerJoinEvent) {
-        // Immediately strips any previously leaked persistent modifiers from older versions
-        refreshHeldAttributes(event.player)
+        // Force reset once on login to clean any legacy persistent modifiers from older builds
+        forceResetAttributes(event.player)
+        applyForItem(event.player, event.player.inventory.itemInMainHand)
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -87,25 +94,39 @@ class TridentAttributeListener(private val plugin: TweaksKompass) : Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onSwapHands(event: PlayerSwapHandItemsEvent) {
-        // Off-hand item is becoming the new main-hand item
         applyForItem(event.player, event.mainHandItem)
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onPlayerDropItem(event: PlayerDropItemEvent) {
-        scheduleRefresh(event.player)
+        val item = event.itemDrop.itemStack
+        if (item.isTrident() || item.isSpear() || activeModifiedPlayers.contains(event.player.uniqueId)) {
+            scheduleRefresh(event.player)
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onInventoryClick(event: InventoryClickEvent) {
         val player = event.whoClicked as? Player ?: return
-        scheduleRefresh(player)
+
+        // Fast-exit: only schedule refresh if a Trident/Spear is involved or the player currently has modifiers
+        val involved = activeModifiedPlayers.contains(player.uniqueId) ||
+                event.currentItem.isTrident() || event.currentItem.isSpear() ||
+                event.cursor.isTrident() || event.cursor.isSpear() ||
+                event.hotbarButton == player.inventory.heldItemSlot
+
+        if (involved) {
+            scheduleRefresh(player)
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     fun onInventoryClose(event: InventoryCloseEvent) {
         val player = event.player as? Player ?: return
-        refreshHeldAttributes(player)
+        val held = player.inventory.itemInMainHand
+        if (activeModifiedPlayers.contains(player.uniqueId) || held.isTrident() || held.isSpear()) {
+            applyForItem(player, held)
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -154,7 +175,6 @@ class TridentAttributeListener(private val plugin: TweaksKompass) : Listener {
         val speedInstance = player.getAttribute(Attribute.ATTACK_SPEED) ?: return
         speedInstance.removeModifier(TridentUtil.SPEED_KEY)
 
-        // Exact delta from vanilla Trident speed (1.1) to configured speed (default 1.3 -> +0.2)
         val delta = tridentAttackSpeed - VANILLA_TRIDENT_ATTACK_SPEED
         if (delta != 0.0) {
             speedInstance.addTransientModifier(
@@ -166,6 +186,7 @@ class TridentAttributeListener(private val plugin: TweaksKompass) : Listener {
                 )
             )
         }
+        activeModifiedPlayers.add(player.uniqueId)
     }
 
     private fun applySpearAttributes(player: Player, spear: ItemStack?) {
@@ -182,6 +203,7 @@ class TridentAttributeListener(private val plugin: TweaksKompass) : Listener {
                     EquipmentSlotGroup.MAINHAND
                 )
             )
+            activeModifiedPlayers.add(player.uniqueId)
         }
     }
 
@@ -202,6 +224,11 @@ class TridentAttributeListener(private val plugin: TweaksKompass) : Listener {
     }
 
     private fun resetAttributes(player: Player) {
+        if (!activeModifiedPlayers.remove(player.uniqueId)) return
+        forceResetAttributes(player)
+    }
+
+    private fun forceResetAttributes(player: Player) {
         player.getAttribute(Attribute.ENTITY_INTERACTION_RANGE)?.removeModifier(TridentUtil.RANGE_KEY)
         player.getAttribute(Attribute.BLOCK_INTERACTION_RANGE)?.removeModifier(TridentUtil.BLOCK_RANGE_KEY)
         player.getAttribute(Attribute.ATTACK_SPEED)?.removeModifier(TridentUtil.SPEED_KEY)

@@ -2,6 +2,7 @@ package project.kompass.tweakskompass.listener
 
 import com.google.common.cache.Cache
 import com.google.common.cache.CacheBuilder
+import io.papermc.paper.event.player.PrePlayerAttackEntityEvent
 import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.enchantments.Enchantment
@@ -11,24 +12,60 @@ import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
 import org.bukkit.event.block.BlockIgniteEvent
 import org.bukkit.event.entity.*
+import org.bukkit.event.player.PlayerQuitEvent
 import org.bukkit.persistence.PersistentDataType
 import project.kompass.tweakskompass.TweaksKompass
 import project.kompass.tweakskompass.util.TridentUtil
 import java.time.Duration
 import java.util.HashMap
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 class TridentChannelingListener(private val plugin: TweaksKompass) : Listener {
 
-    // Modern java.time.Duration replaces deprecated TimeUnit call
     private val protectedEntitiesCache: Cache<UUID, Boolean> = CacheBuilder.newBuilder()
         .expireAfterWrite(Duration.ofMinutes(10))
         .build()
 
     private val recentChannelingDeaths = HashMap<Location, Long>()
 
+    // Captures whether a player's attack was a full-strength swing (>= 90% cooldown) before vanilla resets it
+    private val strongAttackTicks = ConcurrentHashMap<UUID, Int>()
+
+    private var isEnabled = true
+    private var channelingAllItems = true
+    private var protectMobDrops = true
+
+    init {
+        reloadConfig()
+    }
+
+    fun reloadConfig() {
+        val cfg = plugin.config
+        isEnabled = cfg.getBoolean("trident-settings.enabled", true)
+        channelingAllItems = cfg.getBoolean("trident-settings.channeling-all-items", true)
+        protectMobDrops = cfg.getBoolean("trident-settings.protect-mob-drops", true)
+    }
+
+    // 1. Capture Pre-Reset Attack Cooldown (Matches vanilla's > 0.9F strong-attack threshold)
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onPrePlayerAttack(event: PrePlayerAttackEntityEvent) {
+        if (!isEnabled || !channelingAllItems) return
+        val player = event.player
+        val item = player.inventory.itemInMainHand
+        if (!item.containsEnchantment(Enchantment.CHANNELING)) return
+
+        if (player.attackCooldown >= 0.9f) {
+            strongAttackTicks[player.uniqueId] = Bukkit.getCurrentTick()
+        } else {
+            strongAttackTicks.remove(player.uniqueId)
+        }
+    }
+
+    // 2. Thrown Trident Channeling
     @EventHandler
     fun onTridentHit(event: ProjectileHitEvent) {
+        if (!isEnabled) return
         val trident = event.entity as? Trident ?: return
         val item = trident.itemStack
 
@@ -50,27 +87,32 @@ class TridentChannelingListener(private val plugin: TweaksKompass) : Listener {
         }
     }
 
-    @EventHandler
+    // 3. Melee Channeling (Requires a full-strength attack; spam-clicking will not summon lightning)
+    @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
     fun onMeleeHit(event: EntityDamageByEntityEvent) {
+        if (!isEnabled || !channelingAllItems) return
         if (event.cause == EntityDamageEvent.DamageCause.THORNS) return
 
         val player = event.damager as? Player ?: return
         val item = player.inventory.itemInMainHand
+        if (!item.containsEnchantment(Enchantment.CHANNELING)) return
 
-        if (item.containsEnchantment(Enchantment.CHANNELING)) {
-            val victim = event.entity
-            val targetLoc = victim.location.clone()
+        // Verify this hit came from a strong attack recorded on this exact tick
+        val recordedTick = strongAttackTicks.remove(player.uniqueId) ?: return
+        if (recordedTick != Bukkit.getCurrentTick()) return
 
-            Bukkit.getScheduler().runTask(plugin, Runnable {
-                val strike = victim.world.spawn(targetLoc, LightningStrike::class.java)
-                strike.persistentDataContainer.set(TridentUtil.CHANNELING_LIGHTNING_KEY, PersistentDataType.BYTE, 1.toByte())
-                strike.causingPlayer = player
+        val victim = event.entity
+        val targetLoc = victim.location.clone()
 
-                if (victim is LivingEntity && victim.isValid && !victim.isDead) {
-                    victim.noDamageTicks = 0
-                }
-            })
-        }
+        Bukkit.getScheduler().runTask(plugin, Runnable {
+            val strike = victim.world.spawn(targetLoc, LightningStrike::class.java)
+            strike.persistentDataContainer.set(TridentUtil.CHANNELING_LIGHTNING_KEY, PersistentDataType.BYTE, 1.toByte())
+            strike.causingPlayer = player
+
+            if (victim is LivingEntity && victim.isValid && !victim.isDead) {
+                victim.noDamageTicks = 0
+            }
+        })
     }
 
     @Suppress("DEPRECATION")
@@ -85,7 +127,7 @@ class TridentChannelingListener(private val plugin: TweaksKompass) : Listener {
         )
 
         if (entity is Item || entity is ExperienceOrb) {
-            if (!isChanneling) {
+            if (!isChanneling || !protectMobDrops) {
                 event.damage = 5.0
                 return
             }
@@ -103,11 +145,7 @@ class TridentChannelingListener(private val plugin: TweaksKompass) : Listener {
             return
         }
 
-        if (isChanneling) {
-            event.damage = 2.0
-        } else {
-            event.damage = 5.0
-        }
+        event.damage = if (isChanneling) 2.0 else 5.0
 
         if (event.isApplicable(EntityDamageEvent.DamageModifier.ARMOR)) {
             event.setDamage(EntityDamageEvent.DamageModifier.ARMOR, 0.0)
@@ -116,6 +154,7 @@ class TridentChannelingListener(private val plugin: TweaksKompass) : Listener {
 
     @EventHandler
     fun onMobDeath(event: EntityDeathEvent) {
+        if (!protectMobDrops) return
         val mob = event.entity as? Mob ?: return
         var killedByChanneling = false
 
@@ -127,8 +166,7 @@ class TridentChannelingListener(private val plugin: TweaksKompass) : Listener {
                     killedByChanneling = true
                 }
             } else if (damager is Player) {
-                val hand = damager.inventory.itemInMainHand
-                if (hand.containsEnchantment(Enchantment.CHANNELING)) {
+                if (damager.inventory.itemInMainHand.containsEnchantment(Enchantment.CHANNELING)) {
                     killedByChanneling = true
                 }
             } else if (damager is LightningStrike) {
@@ -216,10 +254,14 @@ class TridentChannelingListener(private val plugin: TweaksKompass) : Listener {
     fun onBlockIgnite(event: BlockIgniteEvent) {
         if (event.cause == BlockIgniteEvent.IgniteCause.LIGHTNING) {
             val igniter = event.ignitingEntity as? LightningStrike ?: return
-
             if (igniter.persistentDataContainer.has(TridentUtil.CHANNELING_LIGHTNING_KEY, PersistentDataType.BYTE)) {
                 event.isCancelled = true
             }
         }
+    }
+
+    @EventHandler
+    fun onPlayerQuit(event: PlayerQuitEvent) {
+        strongAttackTicks.remove(event.player.uniqueId)
     }
 }

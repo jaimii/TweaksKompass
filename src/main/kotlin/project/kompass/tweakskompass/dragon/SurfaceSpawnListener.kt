@@ -27,22 +27,31 @@ class SurfaceSpawnListener(
 ) : Listener {
 
     companion object {
-        private val GLASS_MATERIALS: Set<Material> = EnumSet.of(
-            Material.GLASS, Material.TINTED_GLASS,
-            Material.GLASS_PANE
-        ).apply {
+        private val TRANSPARENT_ROOF_IGNORED: Set<Material> = EnumSet.noneOf(Material::class.java).apply {
+            add(Material.SNOW)
+            add(Material.WATER)
+            add(Material.BUBBLE_COLUMN)
+            add(Material.ICE)
+            add(Material.FROSTED_ICE)
+            add(Material.GLASS)
+            add(Material.TINTED_GLASS)
+            add(Material.GLASS_PANE)
+            add(Material.BAMBOO)
+            add(Material.MOSS_CARPET)
+            add(Material.SCAFFOLDING)
+
             for (mat in Material.entries) {
-                if (mat.name.endsWith("_GLASS") || mat.name.endsWith("_GLASS_PANE")) {
-                    (this as EnumSet).add(mat)
+                val n = mat.name
+                if (n.startsWith("LEGACY_")) continue
+                if (n.endsWith("_GLASS") || n.endsWith("_GLASS_PANE") ||
+                    n.contains("BUSH") || n.contains("VINE") || n.contains("CARPET") ||
+                    n.contains("GRASS") || n.contains("FLOWER") || n.contains("FERN") ||
+                    n.contains("KELP") || n.contains("LITTER") || n.contains("MOSS")
+                ) {
+                    add(mat)
                 }
             }
         }
-
-        private val WATER_MATERIALS: Set<Material> = EnumSet.of(
-            Material.WATER, Material.BUBBLE_COLUMN,
-            Material.SEAGRASS, Material.TALL_SEAGRASS,
-            Material.KELP, Material.KELP_PLANT
-        )
 
         private val EXEMPT_CANDIDATE_TYPES: Set<EntityType> = EnumSet.of(
             EntityType.GUARDIAN,
@@ -55,11 +64,10 @@ class SurfaceSpawnListener(
         )
     }
 
-    // Tracks recent skeleton trap triggers by SkeletonHorse UUID -> server tick
     private val recentTrapTimes = ConcurrentHashMap<UUID, Int>()
 
     private var isEnabled = true
-    private var suppressionRadiusSq = 96.0 * 96.0
+    private var suppressionRadiusSq = 136.0 * 136.0
     private var allowSkeletonTraps = true
 
     init {
@@ -69,7 +77,7 @@ class SurfaceSpawnListener(
     fun reloadConfig() {
         val cfg = plugin.config
         isEnabled = cfg.getBoolean("dragon-surface-spawn.enabled", true)
-        val radius = cfg.getDouble("dragon-surface-spawn.suppression-radius", 96.0)
+        val radius = cfg.getDouble("dragon-surface-spawn.suppression-radius", 136.0).coerceAtLeast(32.0)
         suppressionRadiusSq = radius * radius
         allowSkeletonTraps = cfg.getBoolean("dragon-surface-spawn.allow-skeleton-traps", true)
     }
@@ -87,83 +95,109 @@ class SurfaceSpawnListener(
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onDragonDeath(event: EntityDeathEvent) {
         val dragon = event.entity as? EnderDragon ?: return
-        val killer = dragon.killer ?: return
+        val endWorld = dragon.world
 
-        manager.loadPlayer(killer)
-        killer.sendRichMessage(
-            "<gradient:#00b09b:#96c93d>✦ You have slain the Ender Dragon! Surface hostile mob spawns are now suppressed around you.</gradient>"
-        )
+        Bukkit.getScheduler().runTask(plugin, Runnable {
+            for (player in endWorld.players) {
+                if (manager.hasDefeatedDragon(player)) {
+                    manager.loadPlayer(player)
+                    player.sendRichMessage(
+                        "<gradient:#00b09b:#96c93d>✦ You have slain the Ender Dragon! Surface hostile mob spawns are now suppressed around you.</gradient>"
+                    )
+                }
+            }
+        })
     }
 
-    // Captures when a player walks near a skeleton trap horse and triggers the lightning trap
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onSkeletonTrapTrigger(event: SkeletonHorseTrapEvent) {
         if (!isEnabled || !allowSkeletonTraps) return
-        val horse = event.entity
-        recentTrapTimes[horse.uniqueId] = Bukkit.getCurrentTick()
+        recentTrapTimes[event.entity.uniqueId] = Bukkit.getCurrentTick()
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     fun onPreSpawn(event: PreCreatureSpawnEvent) {
-        if (!isEnabled) return
-        if (!manager.hasAnyActive()) return
+        if (shouldSuppressSpawn(event.type, event.spawnLocation, event.reason)) {
+            event.setCancelled(true)
+            event.setShouldAbortSpawn(true)
+        }
+    }
 
-        // 1. Patrols are never suppressed
-        if (event.reason == CreatureSpawnEvent.SpawnReason.PATROL) return
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    fun onCreatureSpawn(event: CreatureSpawnEvent) {
+        if (shouldSuppressSpawn(event.entityType, event.location, event.spawnReason)) {
+            event.isCancelled = true
+        }
+    }
 
-        // 2. Skeleton Traps: preserve trap triggering and lightning-spawned horsemen
+    private fun shouldSuppressSpawn(
+        entityType: EntityType,
+        loc: Location,
+        reason: CreatureSpawnEvent.SpawnReason
+    ): Boolean {
+        if (!isEnabled) return false
+        if (!manager.hasAnyActive()) return false
+
+        if (reason == CreatureSpawnEvent.SpawnReason.PATROL) return false
+
         if (allowSkeletonTraps) {
-            if (event.reason == CreatureSpawnEvent.SpawnReason.TRAP ||
-                event.reason == CreatureSpawnEvent.SpawnReason.LIGHTNING
+            if (reason == CreatureSpawnEvent.SpawnReason.TRAP ||
+                reason == CreatureSpawnEvent.SpawnReason.LIGHTNING
             ) {
-                return
+                return false
             }
-
-            if (event.type == EntityType.SKELETON && isNearRecentSkeletonTrap(event.spawnLocation)) {
-                return
+            if (entityType == EntityType.SKELETON && isNearRecentSkeletonTrap(loc)) {
+                return false
             }
         }
 
-        // Only natural environmental spawns are subject to suppression
-        if (event.reason != CreatureSpawnEvent.SpawnReason.NATURAL) return
+        // Removed deprecated SpawnReason.CHUNK_GEN for Paper 26.3
+        if (reason != CreatureSpawnEvent.SpawnReason.NATURAL &&
+            reason != CreatureSpawnEvent.SpawnReason.JOCKEY &&
+            reason != CreatureSpawnEvent.SpawnReason.REINFORCEMENTS
+        ) {
+            return false
+        }
 
-        // Hostile mob check: covers both Monsters and 26.2+ AbstractCubeMobs (Slimes)
-        val entityClass = event.type.entityClass ?: return
+        val entityClass = entityType.entityClass ?: return false
         if (!Monster::class.java.isAssignableFrom(entityClass) &&
             !AbstractCubeMob::class.java.isAssignableFrom(entityClass)
         ) {
-            return
+            return false
         }
 
-        val loc = event.spawnLocation
-        val world = loc.world ?: return
-
-        if (world.environment != World.Environment.NORMAL) return
+        val world = loc.world ?: return false
+        if (world.environment != World.Environment.NORMAL) return false
 
         var hasSuppressedPlayerNearby = false
+        val lx = loc.x
+        val ly = loc.y
+        val lz = loc.z
         for (player in world.players) {
             if (!manager.isSuppressed(player.uniqueId)) continue
-            if (player.location.distanceSquared(loc) <= suppressionRadiusSq) {
+            val dx = player.x - lx
+            val dy = player.y - ly
+            val dz = player.z - lz
+            if (dx * dx + dy * dy + dz * dz <= suppressionRadiusSq) {
                 hasSuppressedPlayerNearby = true
                 break
             }
         }
-        if (!hasSuppressedPlayerNearby) return
+        if (!hasSuppressedPlayerNearby) return false
 
-        if (!isSurfaceLocation(world, loc)) return
+        if (!isSurfaceLocation(world, loc)) return false
 
-        if (EXEMPT_CANDIDATE_TYPES.contains(event.type) && isExemptStructureSpawn(world, loc, event.type)) {
-            return
+        if (EXEMPT_CANDIDATE_TYPES.contains(entityType) && isExemptStructureSpawn(world, loc, entityType)) {
+            return false
         }
 
-        event.setCancelled(true)
+        return true
     }
 
     private fun isNearRecentSkeletonTrap(loc: Location): Boolean {
         if (recentTrapTimes.isEmpty()) return false
         val currentTick = Bukkit.getCurrentTick()
 
-        // Expire entries older than 30 ticks (1.5s)
         recentTrapTimes.entries.removeIf { currentTick - it.value > 30 }
         if (recentTrapTimes.isEmpty()) return false
 
@@ -183,6 +217,7 @@ class SurfaceSpawnListener(
             EntityType.PILLAGER, EntityType.VINDICATOR, EntityType.EVOKER, EntityType.ILLUSIONER -> {
                 world.hasStructureAt(loc, Structure.PILLAGER_OUTPOST) || world.hasStructureAt(loc, Structure.MANSION)
             }
+
             else -> false
         }
     }
@@ -193,17 +228,33 @@ class SurfaceSpawnListener(
         val spawnY = loc.blockY
 
         val highestY = world.getHighestBlockYAt(x, z)
+        // Fast-exit BEFORE any CraftBlock or skylight lookup (covers ~80% of surface spawns)
         if (spawnY >= highestY) {
             return true
         }
+
+        var cachedSkyLight = -1
 
         for (y in highestY downTo spawnY + 1) {
             val type = world.getType(x, y, z)
 
             if (type.isAir) continue
             if (Tag.LEAVES.isTagged(type)) continue
-            if (GLASS_MATERIALS.contains(type)) continue
-            if (WATER_MATERIALS.contains(type)) continue
+            if (TRANSPARENT_ROOF_IGNORED.contains(type)) continue
+
+            // Lazily read sky light ONLY when encountering a tree log
+            if (Tag.LOGS.isTagged(type)) {
+                if (cachedSkyLight == -1) {
+                    cachedSkyLight = world.getBlockAt(x, spawnY, z).lightFromSky.toInt()
+                }
+                if (cachedSkyLight >= 8) continue
+            }
+
+            // O(1) allocation-free check: full opaque solid cubes (stone, planks, dirt, deepslate) are guaranteed roofs
+            if (type.isOccluding) return false
+
+            // Only non-occluding blocks (slabs, stairs, or new 26.3 plants) allocate CraftBlock for isPassable
+            if (world.getBlockAt(x, y, z).isPassable) continue
 
             return false
         }

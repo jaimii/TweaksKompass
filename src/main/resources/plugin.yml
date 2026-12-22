@@ -1,12 +1,16 @@
 name: TweaksKompass
-version: '1.5'
+version: '1.6'
 main: project.kompass.tweakskompass.TweaksKompass
 api-version: '26.3'
-softdepend: [PacketEvents]
+softdepend: [PlaceholderAPI, PacketEvents]
 authors: [ JustJaimii ]
 description: A comprehensive tweaks module for Project Kompass.
 
 commands:
-  tweakskompass:
-    description: Main control command for TweaksKompass.
+  twk:
+    description: Main control command for TweaksKompass
+    aliases: [tweakskompass]
     usage: /<command> [reload|surfacespawn]
+  surfacespawn:
+    description: Toggle personal surface hostile mob suppression
+    usage: /<command> [toggle|on|off]
