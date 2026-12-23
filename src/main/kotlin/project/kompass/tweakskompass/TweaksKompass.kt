@@ -21,7 +21,6 @@ import project.kompass.tweakskompass.invisibility.InvisibilityManager
 import project.kompass.tweakskompass.invisibility.InvisibilityPacketListener
 import project.kompass.tweakskompass.leash.*
 import project.kompass.tweakskompass.listener.*
-import project.kompass.tweakskompass.pet.PetTweaksListener
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
