@@ -1,6 +1,8 @@
 package project.kompass.tweakskompass.listener
 
+import org.bukkit.Bukkit
 import org.bukkit.Sound
+import org.bukkit.enchantments.Enchantment
 import org.bukkit.entity.Boat
 import org.bukkit.entity.Entity
 import org.bukkit.entity.Player
@@ -15,12 +17,15 @@ import project.kompass.tweakskompass.boat.BuoyancyController
 import project.kompass.tweakskompass.boat.LaunchTracker
 import project.kompass.tweakskompass.boat.WaterSurfaceSampler
 import project.kompass.tweakskompass.util.FrostWalkerUtil
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 class BoatListener(private val plugin: TweaksKompass) : Listener {
 
     private val launchTracker = LaunchTracker()
     private val waterSampler = WaterSurfaceSampler()
+    private val lastBoatFreezeTick = ConcurrentHashMap<UUID, Int>()
 
     private var jumpEnabled = true
     private var jumpForce = 0.35
@@ -97,28 +102,36 @@ class BoatListener(private val plugin: TweaksKompass) : Listener {
         val passengers = vehicle.passengers
         if (passengers.isEmpty()) return
 
-        val from = event.from
         val to = event.to
 
-        // 1. Bedrock-Style Jumping Boat Frost Walker (O(1) shared boot cache)
-        if (frostWalkerEnabled && FrostWalkerUtil.playerFrostLevels.isNotEmpty()) {
-            val toX = to.blockX
-            val toY = to.blockY
-            val toZ = to.blockZ
-
-            if (from.blockX != toX || from.blockY != toY || from.blockZ != toZ) {
+        // 1. Bedrock-Style Jumping Boat Frost Walker (2-tick throttle, maxDepth = 3)
+        if (frostWalkerEnabled) {
+            val currentTick = Bukkit.getCurrentTick()
+            val lastTick = lastBoatFreezeTick[vehicle.uniqueId] ?: -10
+            if (currentTick - lastTick >= 2) {
                 var highestLevel = 0
                 for (passenger in passengers) {
                     if (passenger is Player) {
-                        val lvl = FrostWalkerUtil.getCachedLevel(passenger.uniqueId)
-                        if (lvl > highestLevel) highestLevel = lvl
+                        val boots = passenger.inventory.boots
+                        if (!boots.type.isAir) {
+                            val lvl = boots.getEnchantmentLevel(Enchantment.FROST_WALKER)
+                            if (lvl > highestLevel) highestLevel = lvl
+                        }
                     }
                 }
 
                 if (highestLevel > 0) {
+                    lastBoatFreezeTick[vehicle.uniqueId] = currentTick
                     val world = to.world
                     if (world != null) {
-                        FrostWalkerUtil.freezeWaterAround(world, toX, toY, toZ, highestLevel, maxDepth = 2)
+                        FrostWalkerUtil.freezeWaterAround(
+                            world,
+                            to.blockX,
+                            to.blockY,
+                            to.blockZ,
+                            highestLevel,
+                            maxDepth = 3
+                        )
                     }
                 }
             }
@@ -152,6 +165,7 @@ class BoatListener(private val plugin: TweaksKompass) : Listener {
         val vehicle = event.vehicle
         if (vehicle is Boat) {
             launchTracker.clear(vehicle)
+            lastBoatFreezeTick.remove(vehicle.uniqueId)
         }
     }
 }

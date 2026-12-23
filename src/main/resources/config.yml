@@ -622,6 +622,10 @@ entity-tweaks:
   # Iron Golems completely ignore and do not damage Zombie Villagers (allowing players to cure them)
   iron-golem-ignore-zombie-villagers: true
 
+  # Iron Golem threat detection radius (blocks) with clear line-of-sight filtering
+  iron-golem-detection-range: 32.0
+  iron-golem-require-line-of-sight: true
+
   # Zombies, Skeletons, Strays, Bogged, and Phantoms do not combust in daylight (and skeletons won't flee to shade)
   no-daylight-burning: true
 

@@ -4,16 +4,11 @@ import net.minecraft.core.BlockPos
 import net.minecraft.world.level.block.Blocks
 import org.bukkit.World
 import org.bukkit.craftbukkit.CraftWorld
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ThreadLocalRandom
 
 object FrostWalkerUtil {
 
-    // Shared O(1) player boot cache populated by FrostWalkerListener and read by BoatListener
-    val playerFrostLevels = ConcurrentHashMap<UUID, Int>()
-
-    // Main-thread reusable BlockPos instances (0 heap allocation on scan)
+    // Main-thread reusable BlockPos instances (0 heap allocation during non-water scanning)
     private val checkPos = BlockPos.MutableBlockPos()
     private val abovePos = BlockPos.MutableBlockPos()
 
@@ -35,8 +30,6 @@ object FrostWalkerUtil {
             coords.toIntArray()
         }
     }
-
-    fun getCachedLevel(playerUuid: UUID): Int = playerFrostLevels[playerUuid] ?: 0
 
     /**
      * Zero-allocation NMS water-to-Frosted-Ice freezing disk with vanilla melt tick scheduling.
@@ -69,7 +62,7 @@ object FrostWalkerUtil {
                 val state = nmsLevel.getBlockState(checkPos)
 
                 if (state.block !== Blocks.WATER) {
-                    // Stop column scan on solid occluding blocks (e.g. stone bridge above water)
+                    // Stop column scan on solid occluding blocks (protects water beneath solid bridges/floors)
                     if (state.canOcclude()) break
                     continue
                 }
@@ -77,12 +70,13 @@ object FrostWalkerUtil {
                 // Only freeze full water source blocks (level == 0)
                 if (!state.fluidState.isSource) break
 
-                // Surface must have open air above (matches vanilla Frost Walker)
+                // Water surface must have open air above
                 abovePos.set(targetX, y + 1, targetZ)
                 if (!nmsLevel.getBlockState(abovePos).isAir) break
 
-                nmsLevel.setBlockAndUpdate(checkPos, frostedIceState)
-                nmsLevel.scheduleTick(checkPos.immutable(), Blocks.FROSTED_ICE, rng.nextInt(60, 121))
+                val immutablePos = checkPos.immutable()
+                nmsLevel.setBlockAndUpdate(immutablePos, frostedIceState)
+                nmsLevel.scheduleTick(immutablePos, Blocks.FROSTED_ICE, rng.nextInt(60, 121))
                 break
             }
         }
