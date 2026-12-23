@@ -135,7 +135,7 @@ class SilkTouchSignListener(private val plugin: TweaksKompass) : Listener {
         recentlyPlacedSign[event.player.uniqueId] = Bukkit.getCurrentTick()
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
     fun onSignOpen(event: PlayerOpenSignEvent) {
         if (recentlyPlacedSign.isEmpty() || event.cause != PlayerOpenSignEvent.Cause.PLACE) return
         val lastPlacedTick = recentlyPlacedSign[event.player.uniqueId] ?: return

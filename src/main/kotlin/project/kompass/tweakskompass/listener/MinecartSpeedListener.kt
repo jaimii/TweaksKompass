@@ -1,9 +1,11 @@
 package project.kompass.tweakskompass.listener
 
+import net.minecraft.core.BlockPos
+import net.minecraft.server.level.ServerLevel
+import net.minecraft.world.level.block.BaseRailBlock
+import net.minecraft.world.level.block.state.properties.RailShape
 import org.bukkit.Bukkit
-import org.bukkit.Material
-import org.bukkit.World
-import org.bukkit.block.data.Rail
+import org.bukkit.craftbukkit.CraftWorld
 import org.bukkit.entity.Minecart
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
@@ -12,38 +14,20 @@ import org.bukkit.event.vehicle.VehicleCreateEvent
 import org.bukkit.event.vehicle.VehicleMoveEvent
 import org.bukkit.event.world.ChunkLoadEvent
 import project.kompass.tweakskompass.TweaksKompass
-import java.util.EnumSet
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.sign
 
 class MinecartSpeedListener(private val plugin: TweaksKompass) : Listener {
 
-    companion object {
-        private val RAIL_MATERIALS: Set<Material> = EnumSet.of(
-            Material.RAIL,
-            Material.POWERED_RAIL,
-            Material.DETECTOR_RAIL,
-            Material.ACTIVATOR_RAIL
-        )
-
-        private val REGULATED_RAIL_SHAPES: Set<Rail.Shape> = EnumSet.of(
-            Rail.Shape.NORTH_EAST,
-            Rail.Shape.NORTH_WEST,
-            Rail.Shape.SOUTH_EAST,
-            Rail.Shape.SOUTH_WEST,
-            Rail.Shape.ASCENDING_EAST,
-            Rail.Shape.ASCENDING_WEST,
-            Rail.Shape.ASCENDING_NORTH,
-            Rail.Shape.ASCENDING_SOUTH
-        )
-    }
+    // Main-thread reusable position avoids allocating BlockPos or CraftBlockData on VehicleMoveEvent
+    private val probePos = BlockPos.MutableBlockPos()
 
     private var isEnabled = true
-    private var maxSpeed = 1.0
+    private var maxSpeed = 2.5
     private var cornerFixEnabled = true
     private var cornerSpeed = 0.4
-    private var lookAheadSteps = 2
+    private var lookAheadSteps = 4
 
     init {
         reloadConfig()
@@ -52,10 +36,11 @@ class MinecartSpeedListener(private val plugin: TweaksKompass) : Listener {
     fun reloadConfig() {
         val cfg = plugin.config
         isEnabled = cfg.getBoolean("minecart-settings.enabled", true)
-        maxSpeed = cfg.getDouble("minecart-settings.max-speed", 1.0).coerceAtLeast(0.4)
+        maxSpeed = cfg.getDouble("minecart-settings.max-speed", 2.5).coerceAtLeast(0.4)
         cornerFixEnabled = cfg.getBoolean("minecart-settings.corner-fix.enabled", true)
         cornerSpeed = cfg.getDouble("minecart-settings.corner-fix.corner-speed", 0.4).coerceIn(0.1, maxSpeed)
-        lookAheadSteps = ceil(maxSpeed).toInt().coerceIn(1, 3)
+        // Extra +1 block buffer guarantees high speeds (e.g. 2.5 bpt) brake before hitting slopes or corners
+        lookAheadSteps = (ceil(maxSpeed).toInt() + 1).coerceIn(2, 5)
 
         applyAllLoadedMinecarts()
     }
@@ -63,10 +48,8 @@ class MinecartSpeedListener(private val plugin: TweaksKompass) : Listener {
     fun applyAllLoadedMinecarts() {
         if (!isEnabled) return
         for (world in Bukkit.getWorlds()) {
-            for (entity in world.entities) {
-                if (entity is Minecart) {
-                    entity.maxSpeed = maxSpeed
-                }
+            for (minecart in world.getEntitiesByClass(Minecart::class.java)) {
+                minecart.maxSpeed = maxSpeed
             }
         }
     }
@@ -100,15 +83,19 @@ class MinecartSpeedListener(private val plugin: TweaksKompass) : Listener {
         val toY = to.blockY
         val toZ = to.blockZ
 
+        // Block-Boundary Fast-Exit: Vanilla enforces maxSpeed within the same block
         if (from.blockX == toX && from.blockY == toY && from.blockZ == toZ) {
             return
         }
 
-        val world = to.world ?: return
         val deltaX = to.x - from.x
         val deltaZ = to.z - from.z
+        if (abs(deltaX) < 0.001 && abs(deltaZ) < 0.001) return
 
-        if (cornerFixEnabled && requiresSlowdown(world, toX, toY, toZ, deltaX, deltaZ)) {
+        val bukkitWorld = to.world ?: return
+        val nmsLevel = (bukkitWorld as CraftWorld).handle
+
+        if (cornerFixEnabled && requiresSlowdown(bukkitWorld, nmsLevel, toX, toY, toZ, deltaX, deltaZ)) {
             if (minecart.maxSpeed != cornerSpeed) {
                 minecart.maxSpeed = cornerSpeed
             }
@@ -127,17 +114,16 @@ class MinecartSpeedListener(private val plugin: TweaksKompass) : Listener {
     }
 
     private fun requiresSlowdown(
-        world: World,
+        bukkitWorld: org.bukkit.World,
+        nmsLevel: ServerLevel,
         x: Int,
         y: Int,
         z: Int,
         deltaX: Double,
         deltaZ: Double
     ): Boolean {
-        val currentShape = getRailShapeAt(world, x, y, z) ?: return false
-        if (REGULATED_RAIL_SHAPES.contains(currentShape)) {
-            return true
-        }
+        val currentShape = getRailShapeAt(nmsLevel, x, y, z) ?: return false
+        if (isCurveOrSlope(currentShape)) return true
 
         val dx = if (abs(deltaX) > 0.01) sign(deltaX).toInt() else 0
         val dz = if (abs(deltaZ) > 0.01) sign(deltaZ).toInt() else 0
@@ -147,12 +133,12 @@ class MinecartSpeedListener(private val plugin: TweaksKompass) : Listener {
             val nextX = x + dx * step
             val nextZ = z + dz * step
 
-            if (!world.isChunkLoaded(nextX shr 4, nextZ shr 4)) {
+            if (!bukkitWorld.isChunkLoaded(nextX shr 4, nextZ shr 4)) {
                 return true
             }
 
-            val nextShape = getRailShapeAt(world, nextX, y, nextZ)
-            if (nextShape == null || REGULATED_RAIL_SHAPES.contains(nextShape)) {
+            val nextShape = getRailShapeAt(nmsLevel, nextX, y, nextZ)
+            if (nextShape == null || isCurveOrSlope(nextShape)) {
                 return true
             }
         }
@@ -160,15 +146,24 @@ class MinecartSpeedListener(private val plugin: TweaksKompass) : Listener {
         return false
     }
 
-    private fun getRailShapeAt(world: World, x: Int, y: Int, z: Int): Rail.Shape? {
-        if (RAIL_MATERIALS.contains(world.getType(x, y, z))) {
-            return (world.getBlockData(x, y, z) as? Rail)?.shape
-        }
-        if (RAIL_MATERIALS.contains(world.getType(x, y - 1, z))) {
-            return (world.getBlockData(x, y - 1, z) as? Rail)?.shape
-        }
-        if (RAIL_MATERIALS.contains(world.getType(x, y + 1, z))) {
-            return (world.getBlockData(x, y + 1, z) as? Rail)?.shape
+    private fun isCurveOrSlope(shape: RailShape): Boolean {
+        return shape != RailShape.NORTH_SOUTH && shape != RailShape.EAST_WEST
+    }
+
+    // Zero-allocation NMS rail shape lookup (avoids CraftBlockData wrapper creation)
+    private fun getRailShapeAt(nmsLevel: ServerLevel, x: Int, y: Int, z: Int): RailShape? {
+        readRailShape(nmsLevel, x, y, z)?.let { return it }
+        readRailShape(nmsLevel, x, y - 1, z)?.let { return it }
+        readRailShape(nmsLevel, x, y + 1, z)?.let { return it }
+        return null
+    }
+
+    private fun readRailShape(nmsLevel: ServerLevel, x: Int, y: Int, z: Int): RailShape? {
+        probePos.set(x, y, z)
+        val state = nmsLevel.getBlockState(probePos)
+        val block = state.block
+        if (block is BaseRailBlock) {
+            return state.getValue(block.shapeProperty)
         }
         return null
     }

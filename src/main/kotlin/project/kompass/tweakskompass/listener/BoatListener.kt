@@ -1,9 +1,6 @@
 package project.kompass.tweakskompass.listener
 
-import org.bukkit.Material
 import org.bukkit.Sound
-import org.bukkit.block.data.Levelled
-import org.bukkit.enchantments.Enchantment
 import org.bukkit.entity.Boat
 import org.bukkit.entity.Entity
 import org.bukkit.entity.Player
@@ -17,12 +14,48 @@ import project.kompass.tweakskompass.TweaksKompass
 import project.kompass.tweakskompass.boat.BuoyancyController
 import project.kompass.tweakskompass.boat.LaunchTracker
 import project.kompass.tweakskompass.boat.WaterSurfaceSampler
+import project.kompass.tweakskompass.util.FrostWalkerUtil
 import kotlin.math.abs
 
 class BoatListener(private val plugin: TweaksKompass) : Listener {
 
     private val launchTracker = LaunchTracker()
     private val waterSampler = WaterSurfaceSampler()
+
+    private var jumpEnabled = true
+    private var jumpForce = 0.35
+    private var jumpSoundVolume = 1.0f
+    private var jumpSoundPitch = 0.8f
+    private var frostWalkerEnabled = true
+    private var smoothEnabled = true
+    private var sampleRadius = 0.8
+    private var flatTolerance = 0.05
+    private var targetOffset = 0.1
+    private var strength = 0.4
+    private var damping = 0.1
+    private var maxVerticalSpeed = 0.5
+    private var minChange = 0.01
+
+    init {
+        reloadConfig()
+    }
+
+    fun reloadConfig() {
+        val cfg = plugin.config
+        jumpEnabled = cfg.getBoolean("better-boats.jump.enabled", true)
+        jumpForce = cfg.getDouble("better-boats.jump.force", 0.35)
+        jumpSoundVolume = cfg.getDouble("better-boats.jump.sound-volume", 1.0).toFloat()
+        jumpSoundPitch = cfg.getDouble("better-boats.jump.sound-pitch", 0.8).toFloat()
+        frostWalkerEnabled = cfg.getBoolean("better-boats.frost-walker.enabled", true)
+        smoothEnabled = cfg.getBoolean("better-boats.smooth.enabled", true)
+        sampleRadius = cfg.getDouble("better-boats.smooth.sample-radius", 0.8)
+        flatTolerance = cfg.getDouble("better-boats.smooth.flat-tolerance", 0.05)
+        targetOffset = cfg.getDouble("better-boats.smooth.target-offset", 0.1)
+        strength = cfg.getDouble("better-boats.smooth.strength", 0.4)
+        damping = cfg.getDouble("better-boats.smooth.damping", 0.1)
+        maxVerticalSpeed = cfg.getDouble("better-boats.smooth.max-vertical-speed", 0.5)
+        minChange = cfg.getDouble("better-boats.smooth.minimum-change", 0.01)
+    }
 
     fun isBoat(entity: Entity?): Boolean {
         if (entity == null) return false
@@ -36,8 +69,7 @@ class BoatListener(private val plugin: TweaksKompass) : Listener {
 
     @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
     fun onPlayerInput(event: PlayerInputEvent) {
-        if (!event.input.isJump) return
-        if (!plugin.config.getBoolean("better-boats.jump.enabled", true)) return
+        if (!jumpEnabled || !event.input.isJump) return
 
         val player = event.player
         val boat = getDrivenBoat(player) ?: return
@@ -46,66 +78,67 @@ class BoatListener(private val plugin: TweaksKompass) : Listener {
         val justJumped = previous == null || !previous.isJump
 
         if (justJumped && (boat.isOnGround || boat.isInWater)) {
-            handleBoatJump(player, boat)
+            handleBoatJump(boat)
         }
     }
 
-    fun handleBoatJump(player: Player, boat: Boat) {
-        val jumpForce = plugin.config.getDouble("better-boats.jump.force", 0.35)
+    private fun handleBoatJump(boat: Boat) {
         val velocity = boat.velocity
         velocity.y = jumpForce
         boat.velocity = velocity
 
         launchTracker.mark(boat, 15L)
-
-        val volume = plugin.config.getDouble("better-boats.jump.sound-volume", 1.0).toFloat()
-        val pitch = plugin.config.getDouble("better-boats.jump.sound-pitch", 0.8).toFloat()
-        boat.world.playSound(boat.location, Sound.ENTITY_BOAT_PADDLE_LAND, volume, pitch)
+        boat.world.playSound(boat.location, Sound.ENTITY_BOAT_PADDLE_LAND, jumpSoundVolume, jumpSoundPitch)
     }
 
     @EventHandler(priority = EventPriority.LOWEST)
     fun onVehicleMove(event: VehicleMoveEvent) {
-        val vehicle = event.vehicle
-        if (vehicle !is Boat) return
+        val vehicle = event.vehicle as? Boat ?: return
+        val passengers = vehicle.passengers
+        if (passengers.isEmpty()) return
 
         val from = event.from
-        val to = event.to // Non-null in Paper 26.3
+        val to = event.to
 
-        if (plugin.config.getBoolean("better-boats.frost-walker.enabled", true)) {
-            if (from.blockX != to.blockX || from.blockZ != to.blockZ) {
-                val frostLevel = getFrostWalkerLevel(vehicle)
-                if (frostLevel > 0) {
-                    freezeWaterUnderBoat(vehicle, frostLevel)
+        // 1. Bedrock-Style Jumping Boat Frost Walker (O(1) shared boot cache)
+        if (frostWalkerEnabled && FrostWalkerUtil.playerFrostLevels.isNotEmpty()) {
+            val toX = to.blockX
+            val toY = to.blockY
+            val toZ = to.blockZ
+
+            if (from.blockX != toX || from.blockY != toY || from.blockZ != toZ) {
+                var highestLevel = 0
+                for (passenger in passengers) {
+                    if (passenger is Player) {
+                        val lvl = FrostWalkerUtil.getCachedLevel(passenger.uniqueId)
+                        if (lvl > highestLevel) highestLevel = lvl
+                    }
+                }
+
+                if (highestLevel > 0) {
+                    val world = to.world
+                    if (world != null) {
+                        FrostWalkerUtil.freezeWaterAround(world, toX, toY, toZ, highestLevel, maxDepth = 2)
+                    }
                 }
             }
         }
 
-        if (!plugin.config.getBoolean("better-boats.smooth.enabled", true)) return
-        if (vehicle.passengers.isEmpty()) return
+        // 2. Smooth Buoyancy & Upstream Rapids Controller
+        if (!smoothEnabled) return
         if (vehicle.isOnGround || launchTracker.isActive(vehicle)) return
 
-        val loc = vehicle.location
         val vel = vehicle.velocity
-
-        val sampleRadius = plugin.config.getDouble("better-boats.smooth.sample-radius", 0.8)
-        val sample = waterSampler.sample(loc, sampleRadius, vel) ?: return
-
-        val flatTolerance = plugin.config.getDouble("better-boats.smooth.flat-tolerance", 0.05)
+        val sample = waterSampler.sample(to, sampleRadius, vel) ?: return
         if (!sample.requiresCorrection(flatTolerance)) return
 
-        val targetOffset = plugin.config.getDouble("better-boats.smooth.target-offset", 0.1)
-        val strength = plugin.config.getDouble("better-boats.smooth.strength", 0.4)
-        val damping = plugin.config.getDouble("better-boats.smooth.damping", 0.1)
-        val maxSpeed = plugin.config.getDouble("better-boats.smooth.max-vertical-speed", 0.5)
-        val minChange = plugin.config.getDouble("better-boats.smooth.minimum-change", 0.01)
-
         val nextY = BuoyancyController.verticalVelocity(
-            loc.y,
+            to.y,
             sample.targetSurface() + targetOffset,
             vel.y,
             strength,
             damping,
-            maxSpeed
+            maxVerticalSpeed
         )
 
         if (abs(nextY - vel.y) >= minChange) {
@@ -119,50 +152,6 @@ class BoatListener(private val plugin: TweaksKompass) : Listener {
         val vehicle = event.vehicle
         if (vehicle is Boat) {
             launchTracker.clear(vehicle)
-        }
-    }
-
-    private fun getFrostWalkerLevel(boat: Boat): Int {
-        var highest = 0
-        for (passenger in boat.passengers) {
-            if (passenger is Player) {
-                val boots = passenger.inventory.boots
-                if (boots.type.isAir) continue
-                val level = boots.getEnchantmentLevel(Enchantment.FROST_WALKER)
-                if (level > highest) highest = level
-            }
-        }
-        return highest
-    }
-
-    private fun freezeWaterUnderBoat(boat: Boat, level: Int) {
-        val radius = 2 + level
-        val radiusSq = radius * radius
-        val world = boat.world
-        val boatX = boat.location.blockX
-        val boatY = boat.location.blockY
-        val boatZ = boat.location.blockZ
-
-        for (dx in -radius..radius) {
-            for (dz in -radius..radius) {
-                if (dx * dx + dz * dz > radiusSq) continue
-
-                val targetX = boatX + dx
-                val targetZ = boatZ + dz
-
-                for (y in boatY downTo boatY - 1) {
-                    val block = world.getBlockAt(targetX, y, targetZ)
-                    if (block.type == Material.WATER) {
-                        val above = world.getBlockAt(targetX, y + 1, targetZ)
-                        if (above.type.isAir || (!above.type.isSolid && above.type != Material.WATER)) {
-                            val data = block.blockData
-                            if (data is Levelled && data.level == 0) {
-                                block.setType(Material.FROSTED_ICE, true)
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 }
