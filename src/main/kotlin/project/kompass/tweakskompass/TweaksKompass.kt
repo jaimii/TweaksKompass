@@ -9,9 +9,7 @@ import org.bukkit.plugin.java.JavaPlugin
 import org.bukkit.util.Vector
 import project.kompass.tweakskompass.anvil.AnvilNoTooExpensiveListener
 import project.kompass.tweakskompass.anvil.AnvilPacketListener
-import project.kompass.tweakskompass.arrow.ArrowPacketListener
-import project.kompass.tweakskompass.arrow.ArrowSpeedListener
-import project.kompass.tweakskompass.arrow.ArrowTrackingManager
+import project.kompass.tweakskompass.arrow.*
 import project.kompass.tweakskompass.crafting.RecipeManager
 import project.kompass.tweakskompass.dragon.SurfaceSpawnListener
 import project.kompass.tweakskompass.dragon.SurfaceSpawnManager
@@ -23,6 +21,7 @@ import project.kompass.tweakskompass.invisibility.InvisibilityManager
 import project.kompass.tweakskompass.invisibility.InvisibilityPacketListener
 import project.kompass.tweakskompass.leash.*
 import project.kompass.tweakskompass.listener.*
+import project.kompass.tweakskompass.pet.PetTweaksListener
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -45,7 +44,14 @@ class TweaksKompass : JavaPlugin() {
     private var entityTweaksListener: EntityTweaksListener? = null
     private var trimListener: ArmorTrimListener? = null
     private var tridentAttributeListener: TridentAttributeListener? = null
+    private var tridentChannelingListener: TridentChannelingListener? = null
+    private var tridentHandlingListener: TridentHandlingListener? = null
+    private var villagerRestockListener: VillagerRestockListener? = null
+    private var ladderListener: LadderListener? = null
+    private var boatListener: BoatListener? = null
+    private var frostWalkerListener: FrostWalkerListener? = null
     private var surfaceSpawnListener: SurfaceSpawnListener? = null
+    private var silkTouchSignListener: SilkTouchSignListener? = null
     private var richTextSignBookListener: RichTextSignBookListener? = null
 
     // Managers
@@ -139,9 +145,9 @@ class TweaksKompass : JavaPlugin() {
         if (config.getBoolean("trident-settings.enabled", true)) {
             tridentAttributeListener = TridentAttributeListener(this).also { pm.registerEvents(it, this) }
             pm.registerEvents(TridentRiptideListener(this), this)
-            pm.registerEvents(TridentChannelingListener(this), this)
+            tridentChannelingListener = TridentChannelingListener(this).also { pm.registerEvents(it, this) }
             pm.registerEvents(TridentDamageListener(this), this)
-            pm.registerEvents(TridentHandlingListener(this), this)
+            tridentHandlingListener = TridentHandlingListener(this).also { pm.registerEvents(it, this) }
             pm.registerEvents(RangedLootingListener(), this)
             pm.registerEvents(TridentAnvilListener(), this)
         }
@@ -179,16 +185,20 @@ class TweaksKompass : JavaPlugin() {
             pm.registerEvents(InventoryTotemListener(this), this)
         }
         if (config.getBoolean("better-ladders.enabled", true)) {
-            pm.registerEvents(LadderListener(this), this)
+            ladderListener = LadderListener(this).also { pm.registerEvents(it, this) }
         }
         if (config.getBoolean("better-boats.enabled", true)) {
-            pm.registerEvents(BoatListener(this), this)
+            boatListener = BoatListener(this).also { pm.registerEvents(it, this) }
+        }
+        if (config.getBoolean("frost-walker.enabled", true)) {
+            frostWalkerListener = FrostWalkerListener(this).also { pm.registerEvents(it, this) }
+            logger.info("[FrostWalker] Bedrock airborne Frost Walker active.")
         }
         if (config.getBoolean("snow-physics.enabled", true)) {
             pm.registerEvents(FallingSnowListener(this), this)
         }
         if (config.getBoolean("villager-restock.enabled", true)) {
-            pm.registerEvents(VillagerRestockListener(this), this)
+            villagerRestockListener = VillagerRestockListener(this).also { pm.registerEvents(it, this) }
         }
         if (config.getBoolean("copper-oxidation.enabled", true)) {
             pm.registerEvents(CopperOxidationListener(this), this)
@@ -283,14 +293,14 @@ class TweaksKompass : JavaPlugin() {
         // 25. Tool, Mining & Silk Touch Sign Tweaks
         if (config.getBoolean("tool-block-tweaks.enabled", true)) {
             pm.registerEvents(ToolBlockTweaksListener(this), this)
-            pm.registerEvents(SilkTouchSignListener(this), this)
+            silkTouchSignListener = SilkTouchSignListener(this).also { pm.registerEvents(it, this) }
         }
 
         // 26. Dragon Surface Spawn Suppression
         surfaceSpawnManager = SurfaceSpawnManager(this)
         surfaceSpawnListener = SurfaceSpawnListener(this, surfaceSpawnManager).also { pm.registerEvents(it, this) }
 
-        // 27. Minecart Speed & Corner Fix
+        // 27. Minecart Speed & Corner Fix (Plugin-Side)
         if (config.getBoolean("minecart-settings.enabled", true)) {
             minecartSpeedListener = MinecartSpeedListener(this).also {
                 pm.registerEvents(it, this)
@@ -409,7 +419,14 @@ class TweaksKompass : JavaPlugin() {
                 entityTweaksListener?.reloadConfig()
                 trimListener?.reloadConfig()
                 tridentAttributeListener?.reloadConfig()
+                tridentChannelingListener?.reloadConfig()
+                tridentHandlingListener?.reloadConfig()
+                villagerRestockListener?.reloadConfig()
+                ladderListener?.reloadConfig()
+                boatListener?.reloadConfig()
+                frostWalkerListener?.reloadConfig()
                 surfaceSpawnListener?.reloadConfig()
+                silkTouchSignListener?.reloadConfig()
                 richTextSignBookListener?.reloadConfig()
                 endPhantomManager?.let {
                     it.reloadConfig()
