@@ -2,12 +2,14 @@ package project.kompass.tweakskompass.boat
 
 import org.bukkit.Location
 import org.bukkit.Material
+import org.bukkit.World
 import org.bukkit.block.data.Levelled
 import org.bukkit.block.data.Waterlogged
 import org.bukkit.util.Vector
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
 
 class WaterSurfaceSampler {
 
@@ -92,7 +94,7 @@ class WaterSurfaceSampler {
         val hZ = motion.z
         val lenSq = hX * hX + hZ * hZ
         if (lenSq >= 1.0E-4) {
-            val invLen = 1.0 / kotlin.math.sqrt(lenSq)
+            val invLen = 1.0 / sqrt(lenSq)
             return Vector(hX * invLen, 0.0, hZ * invLen)
         }
         val dir = center.direction
@@ -100,26 +102,37 @@ class WaterSurfaceSampler {
         val dZ = dir.z
         val dLenSq = dX * dX + dZ * dZ
         if (dLenSq >= 1.0E-4) {
-            val invLen = 1.0 / kotlin.math.sqrt(dLenSq)
+            val invLen = 1.0 / sqrt(dLenSq)
             return Vector(dX * invLen, 0.0, dZ * invLen)
         }
         return Vector(0.0, 0.0, 1.0)
     }
 
-    private fun surfaceAt(world: org.bukkit.World, blockX: Int, startY: Int, blockZ: Int): Double? {
+    private fun surfaceAt(world: World, blockX: Int, startY: Int, blockZ: Int): Double? {
         for (y in startY + 1 downTo startY - 2) {
-            val block = world.getBlockAt(blockX, y, blockZ)
-            val type = block.type
+            val type = world.getType(blockX, y, blockZ)
+
+            // Stop immediately at ice or solid occluding blocks so water beneath ice never affects buoyancy
+            if (type == Material.FROSTED_ICE || type == Material.ICE ||
+                type == Material.PACKED_ICE || type == Material.BLUE_ICE ||
+                type.isOccluding
+            ) {
+                return null
+            }
 
             val isWaterSource = type == Material.WATER || type == Material.BUBBLE_COLUMN ||
                     type == Material.SEAGRASS || type == Material.TALL_SEAGRASS ||
                     type == Material.KELP || type == Material.KELP_PLANT
 
-            val isWaterloggedBlock = block.blockData is Waterlogged && (block.blockData as Waterlogged).isWaterlogged
+            if (!isWaterSource) {
+                val data = world.getBlockData(blockX, y, blockZ)
+                if (data is Waterlogged && data.isWaterlogged) {
+                    return y.toDouble() + 1.0
+                }
+                continue
+            }
 
-            if (!isWaterSource && !isWaterloggedBlock) continue
-
-            val data = block.blockData
+            val data = world.getBlockData(blockX, y, blockZ)
             val level = if (data is Levelled) data.level else 0
             val height = if (level == 0 || level >= 8) 1.0 else 1.0 - (level / 8.0)
             return y.toDouble() + height
