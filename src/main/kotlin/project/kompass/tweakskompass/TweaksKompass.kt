@@ -21,6 +21,7 @@ import project.kompass.tweakskompass.invisibility.InvisibilityManager
 import project.kompass.tweakskompass.invisibility.InvisibilityPacketListener
 import project.kompass.tweakskompass.leash.*
 import project.kompass.tweakskompass.listener.*
+import project.kompass.tweakskompass.util.FrostWalkerUtil
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -339,6 +340,7 @@ class TweaksKompass : JavaPlugin() {
     }
 
     override fun onDisable() {
+        FrostWalkerUtil.cleanup()
         tridentAttributeListener?.cleanupAllPlayers()
         if (::arrowTrackingManager.isInitialized) {
             arrowTrackingManager.stop()

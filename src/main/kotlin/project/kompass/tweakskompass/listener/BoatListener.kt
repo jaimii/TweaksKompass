@@ -104,7 +104,7 @@ class BoatListener(private val plugin: TweaksKompass) : Listener {
 
         val to = event.to
 
-        // 1. Bedrock-Style Jumping Boat Frost Walker (2-tick throttle, maxDepth = 3)
+        // 1. Bedrock-Style Jumping Boat Frost Walker (2-tick throttle, maxDepth = 3, guaranteed day/night melting)
         if (frostWalkerEnabled) {
             val currentTick = Bukkit.getCurrentTick()
             val lastTick = lastBoatFreezeTick[vehicle.uniqueId] ?: -10
@@ -125,6 +125,7 @@ class BoatListener(private val plugin: TweaksKompass) : Listener {
                     val world = to.world
                     if (world != null) {
                         FrostWalkerUtil.freezeWaterAround(
+                            plugin,
                             world,
                             to.blockX,
                             to.blockY,

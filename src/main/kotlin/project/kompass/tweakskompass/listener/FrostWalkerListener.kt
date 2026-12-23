@@ -7,6 +7,7 @@ import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
 import org.bukkit.event.player.PlayerMoveEvent
+import org.bukkit.event.world.ChunkUnloadEvent
 import project.kompass.tweakskompass.TweaksKompass
 import project.kompass.tweakskompass.util.FrostWalkerUtil
 import kotlin.math.floor
@@ -36,14 +37,12 @@ class FrostWalkerListener(private val plugin: TweaksKompass) : Listener {
 
         val player = event.player
 
-        // 1. O(1) Boot Check (works with /enchant, creative, and survival)
         val boots = player.inventory.boots
         if (boots.type.isAir) return
 
         val level = boots.getEnchantmentLevel(Enchantment.FROST_WALKER)
         if (level <= 0) return
 
-        // Only skip when head is submerged (isUnderWater), NOT when toes briefly graze water surface!
         if (player.gameMode == GameMode.SPECTATOR ||
             player.isFlying ||
             player.isGliding ||
@@ -53,7 +52,6 @@ class FrostWalkerListener(private val plugin: TweaksKompass) : Listener {
             return
         }
 
-        // Preserve deep cliff MLG water landings
         if (player.fallDistance >= maxFallDistance) return
 
         val from = event.from
@@ -66,9 +64,6 @@ class FrostWalkerListener(private val plugin: TweaksKompass) : Listener {
 
         val isAirborne = !(player as Entity).isOnGround
 
-        // 2. Forward Velocity Prediction:
-        // Projects the freeze disk 2.0 blocks ahead while sprint-jumping so Frosted Ice arrives
-        // on the client BEFORE your feet reach the landing block (eliminates network ping dips!)
         val centerX: Int
         val centerZ: Int
         if (horizSpeedSq > 0.0025) {
@@ -84,6 +79,13 @@ class FrostWalkerListener(private val plugin: TweaksKompass) : Listener {
         val toY = to.blockY
         val maxDepth = if (isAirborne) 3 else 2
 
-        FrostWalkerUtil.freezeWaterAround(world, centerX, toY, centerZ, level, maxDepth)
+        FrostWalkerUtil.freezeWaterAround(plugin, world, centerX, toY, centerZ, level, maxDepth)
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    fun onChunkUnload(event: ChunkUnloadEvent) {
+        if (!FrostWalkerUtil.hasPendingIce()) return
+        val chunk = event.chunk
+        FrostWalkerUtil.flushChunk(chunk.world, chunk.x, chunk.z)
     }
 }
