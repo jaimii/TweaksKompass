@@ -4,6 +4,7 @@ import net.minecraft.core.BlockPos
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.FrostedIceBlock
 import org.bukkit.Sound
 import org.bukkit.craftbukkit.CraftWorld
 import org.bukkit.enchantments.Enchantment
@@ -115,7 +116,17 @@ class BoatListener(private val plugin: TweaksKompass) : Listener {
         val toY = to.blockY
         val toZ = to.blockZ
 
-        // 1. Bedrock-Style Boat Frost Walker (Forward velocity prediction + surface lift)
+        val blockAt = getBlockAt(nmsLevel, toX, toY, toZ)
+        val blockBelow = getBlockAt(nmsLevel, toX, toY - 1, toZ)
+        val crossedBlock = from.blockX != toX || from.blockY != toY || from.blockZ != toZ
+
+        // 1. Keep cracked FROSTED_ICE (AGE > 0) directly beneath the boat smooth so it never drops to water speed
+        val crackedBelow = isCrackedFrostedIce(nmsLevel, toX, toY - 1, toZ)
+        if (crackedBelow) {
+            FrostWalkerUtil.refreshFrostedIceBlock(plugin, nmsLevel, world.uid, toX, toY - 1, toZ)
+        }
+
+        // 2. Bedrock-Style Boat Frost Walker (Forward velocity prediction + toY/toY-1 water guard + surface lift)
         if (frostWalkerEnabled) {
             var highestLevel = 0
             for (passenger in passengers) {
@@ -129,11 +140,9 @@ class BoatListener(private val plugin: TweaksKompass) : Listener {
             }
 
             if (highestLevel > 0) {
-                val crossedBlock = from.blockX != toX || from.blockY != toY || from.blockZ != toZ
-                val sittingInWater = isBlockWater(nmsLevel, toX, toY, toZ)
+                val waterNearby = blockAt === Blocks.WATER || blockBelow === Blocks.WATER
 
-                // Trigger on every block transition (every tick at 40 b/s) OR immediately if still in water
-                if (crossedBlock || sittingInWater) {
+                if (crossedBlock || waterNearby || crackedBelow) {
                     val dx = to.x - from.x
                     val dz = to.z - from.z
                     val horizSpeedSq = dx * dx + dz * dz
@@ -143,7 +152,6 @@ class BoatListener(private val plugin: TweaksKompass) : Listener {
                     val centerZ: Int
                     if (horizSpeedSq > 0.0025) {
                         val invSpeed = 1.0 / sqrt(horizSpeedSq)
-                        // Project ahead while keeping (radius - 1) behind/under the boat's hull
                         val lookAhead = (radius - 1.0).coerceIn(1.0, 3.0)
                         centerX = floor(to.x + dx * invSpeed * lookAhead).toInt()
                         centerZ = floor(to.z + dz * invSpeed * lookAhead).toInt()
@@ -163,9 +171,8 @@ class BoatListener(private val plugin: TweaksKompass) : Listener {
                     )
                 }
 
-                // If water directly beneath the boat just froze into FROSTED_ICE around its hull,
-                // lift the boat cleanly onto the top surface so vanilla applies 0.98 ice slipperiness
-                if (to.y < toY + 0.98 && isBlockFrostedIce(nmsLevel, toX, toY, toZ)) {
+                // If water directly beneath the boat just froze around its hull, lift cleanly onto the top face
+                if (to.y < toY + 0.98 && getBlockAt(nmsLevel, toX, toY, toZ) === Blocks.FROSTED_ICE) {
                     val savedVel = vehicle.velocity
                     if (savedVel.y < 0.0) savedVel.y = 0.0
                     val liftLoc = to.clone()
@@ -177,10 +184,10 @@ class BoatListener(private val plugin: TweaksKompass) : Listener {
             }
         }
 
-        // 2. Skip Smooth Buoyancy whenever the boat is riding on or over ANY ice block
+        // 3. Skip Smooth Buoyancy whenever the boat is riding on or over ANY ice block
         if (!smoothEnabled) return
         if (vehicle.isOnGround || launchTracker.isActive(vehicle)) return
-        if (isOnOrOverIce(nmsLevel, toX, toY, toZ)) return
+        if (isIceBlock(blockAt) || isIceBlock(blockBelow)) return
 
         val vel = vehicle.velocity
         val sample = waterSampler.sample(to, sampleRadius, vel) ?: return
@@ -209,14 +216,15 @@ class BoatListener(private val plugin: TweaksKompass) : Listener {
         }
     }
 
-    private fun isBlockWater(nmsLevel: ServerLevel, x: Int, y: Int, z: Int): Boolean {
+    private fun getBlockAt(nmsLevel: ServerLevel, x: Int, y: Int, z: Int): Block {
         probePos.set(x, y, z)
-        return nmsLevel.getBlockState(probePos).block === Blocks.WATER
+        return nmsLevel.getBlockState(probePos).block
     }
 
-    private fun isBlockFrostedIce(nmsLevel: ServerLevel, x: Int, y: Int, z: Int): Boolean {
+    private fun isCrackedFrostedIce(nmsLevel: ServerLevel, x: Int, y: Int, z: Int): Boolean {
         probePos.set(x, y, z)
-        return nmsLevel.getBlockState(probePos).block === Blocks.FROSTED_ICE
+        val state = nmsLevel.getBlockState(probePos)
+        return state.block === Blocks.FROSTED_ICE && state.getValue(FrostedIceBlock.AGE) > 0
     }
 
     private fun isIceBlock(block: Block): Boolean {
@@ -224,12 +232,5 @@ class BoatListener(private val plugin: TweaksKompass) : Listener {
                 block === Blocks.ICE ||
                 block === Blocks.PACKED_ICE ||
                 block === Blocks.BLUE_ICE
-    }
-
-    private fun isOnOrOverIce(nmsLevel: ServerLevel, x: Int, y: Int, z: Int): Boolean {
-        probePos.set(x, y, z)
-        if (isIceBlock(nmsLevel.getBlockState(probePos).block)) return true
-        probePos.set(x, y - 1, z)
-        return isIceBlock(nmsLevel.getBlockState(probePos).block)
     }
 }

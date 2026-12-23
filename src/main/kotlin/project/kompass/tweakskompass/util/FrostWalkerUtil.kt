@@ -1,6 +1,8 @@
 package project.kompass.tweakskompass.util
 
 import net.minecraft.core.BlockPos
+import net.minecraft.server.level.ServerLevel
+import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.FrostedIceBlock
 import org.bukkit.Bukkit
@@ -23,9 +25,9 @@ object FrostWalkerUtil {
     private val checkPos = BlockPos.MutableBlockPos()
     private val abovePos = BlockPos.MutableBlockPos()
 
-    // Active melting queue + duplicate guard (primitive bit-packed Longs; holds no Block/World refs)
+    // Active melting queue + O(1) in-place refresh map (primitive bit-packed Longs; no Block/World refs)
     private val meltingEntries = ArrayDeque<MeltingIce>()
-    private val trackedPositions = HashMap<UUID, HashSet<Long>>()
+    private val trackedPositions = HashMap<UUID, HashMap<Long, MeltingIce>>()
     private var meltTask: BukkitTask? = null
 
     private val CIRCLE_OFFSETS: Array<IntArray> = Array(17) { radius ->
@@ -52,7 +54,6 @@ object FrostWalkerUtil {
                 (y.toLong() and 0xFFFL)
     }
 
-    // Arithmetic right shifts preserve sign extension for negative X, Y, and Z coordinates
     private fun unpackX(packed: Long): Int = (packed shr 38).toInt()
     private fun unpackZ(packed: Long): Int = ((packed shl 26) shr 38).toInt()
     private fun unpackY(packed: Long): Int = ((packed shl 52) shr 52).toInt()
@@ -60,7 +61,8 @@ object FrostWalkerUtil {
     fun hasPendingIce(): Boolean = meltingEntries.isNotEmpty()
 
     /**
-     * Zero-allocation NMS water-to-Frosted-Ice freezing disk with guaranteed day/night cracking & melting.
+     * Zero-allocation NMS freezing disk with O(1) in-place refresh for cracked frosted ice
+     * and guaranteed day/night cracking & melting once players/boats move away.
      */
     fun freezeWaterAround(
         plugin: Plugin,
@@ -79,9 +81,9 @@ object FrostWalkerUtil {
         val rng = ThreadLocalRandom.current()
         val currentTick = Bukkit.getCurrentTick()
         val worldUid = world.uid
-        val worldSet = trackedPositions.computeIfAbsent(worldUid) { HashSet() }
+        val worldMap = trackedPositions.computeIfAbsent(worldUid) { HashMap() }
 
-        var frozeAny = false
+        var needsWorker = false
         var i = 0
         while (i < offsets.size) {
             val targetX = centerX + offsets[i]
@@ -93,8 +95,29 @@ object FrostWalkerUtil {
             for (y in startY downTo minY) {
                 checkPos.set(targetX, y, targetZ)
                 val state = nmsLevel.getBlockState(checkPos)
+                val block = state.block
 
-                if (state.block !== Blocks.WATER) {
+                if (block === Blocks.FROSTED_ICE) {
+                    // Reset cracked ice (AGE > 0) back to smooth AGE = 0 without neighbor physics updates
+                    if (state.getValue(FrostedIceBlock.AGE) > 0) {
+                        nmsLevel.setBlock(checkPos.immutable(), frostedIceState, Block.UPDATE_CLIENTS)
+                    }
+                    // Postpone melting in place (O(1), zero duplicate queue entries)
+                    val packed = packCoords(targetX, y, targetZ)
+                    val delay = rng.nextInt(30, 61)
+                    val existing = worldMap[packed]
+                    if (existing != null) {
+                        existing.nextCrackTick = currentTick + delay
+                    } else {
+                        val entry = MeltingIce(worldUid, packed, currentTick + delay)
+                        worldMap[packed] = entry
+                        meltingEntries.addLast(entry)
+                        needsWorker = true
+                    }
+                    break
+                }
+
+                if (block !== Blocks.WATER) {
                     if (state.canOcclude()) break
                     continue
                 }
@@ -108,16 +131,46 @@ object FrostWalkerUtil {
                 nmsLevel.setBlockAndUpdate(immutablePos, frostedIceState)
 
                 val packed = packCoords(targetX, y, targetZ)
-                if (worldSet.add(packed)) {
-                    // First crack stage occurs after 1.5s - 3.0s (30 - 60 ticks)
-                    meltingEntries.addLast(MeltingIce(worldUid, packed, currentTick + rng.nextInt(30, 61)))
-                    frozeAny = true
+                val delay = rng.nextInt(30, 61)
+                val existing = worldMap[packed]
+                if (existing != null) {
+                    existing.nextCrackTick = currentTick + delay
+                } else {
+                    val entry = MeltingIce(worldUid, packed, currentTick + delay)
+                    worldMap[packed] = entry
+                    meltingEntries.addLast(entry)
+                    needsWorker = true
                 }
                 break
             }
         }
 
-        if (frozeAny) {
+        if (needsWorker) {
+            ensureMeltWorkerRunning(plugin)
+        }
+    }
+
+    /**
+     * Lightweight single-block refresh for a cracked frosted ice tile directly beneath a boat.
+     */
+    fun refreshFrostedIceBlock(plugin: Plugin, nmsLevel: ServerLevel, worldUid: UUID, x: Int, y: Int, z: Int) {
+        checkPos.set(x, y, z)
+        val state = nmsLevel.getBlockState(checkPos)
+        if (state.block !== Blocks.FROSTED_ICE || state.getValue(FrostedIceBlock.AGE) == 0) return
+
+        nmsLevel.setBlock(checkPos.immutable(), Blocks.FROSTED_ICE.defaultBlockState(), Block.UPDATE_CLIENTS)
+
+        val currentTick = Bukkit.getCurrentTick()
+        val delay = ThreadLocalRandom.current().nextInt(30, 61)
+        val worldMap = trackedPositions.computeIfAbsent(worldUid) { HashMap() }
+        val packed = packCoords(x, y, z)
+        val existing = worldMap[packed]
+        if (existing != null) {
+            existing.nextCrackTick = currentTick + delay
+        } else {
+            val entry = MeltingIce(worldUid, packed, currentTick + delay)
+            worldMap[packed] = entry
+            meltingEntries.addLast(entry)
             ensureMeltWorkerRunning(plugin)
         }
     }
@@ -125,7 +178,6 @@ object FrostWalkerUtil {
     private fun ensureMeltWorkerRunning(plugin: Plugin) {
         if (meltTask != null) return
 
-        // Runs every 10 ticks (0.5s) and auto-cancels when no ice remains
         meltTask = Bukkit.getScheduler().runTaskTimer(plugin, Runnable {
             if (meltingEntries.isEmpty()) {
                 meltTask?.cancel()
@@ -141,7 +193,14 @@ object FrostWalkerUtil {
 
             repeat(count) {
                 val entry = meltingEntries.removeFirst()
+                val worldMap = trackedPositions[entry.worldUid]
 
+                // Drop entry if already flushed or unloaded
+                if (worldMap == null || worldMap[entry.packedPos] !== entry) {
+                    return@repeat
+                }
+
+                // Timer was refreshed by an active player or boat; keep waiting cleanly
                 if (currentTick < entry.nextCrackTick) {
                     meltingEntries.addLast(entry)
                     return@repeat
@@ -149,7 +208,7 @@ object FrostWalkerUtil {
 
                 val world = Bukkit.getWorld(entry.worldUid)
                 if (world == null) {
-                    trackedPositions[entry.worldUid]?.remove(entry.packedPos)
+                    worldMap.remove(entry.packedPos)
                     return@repeat
                 }
 
@@ -158,7 +217,7 @@ object FrostWalkerUtil {
                 val z = unpackZ(entry.packedPos)
 
                 if (!world.isChunkLoaded(x shr 4, z shr 4)) {
-                    trackedPositions[entry.worldUid]?.remove(entry.packedPos)
+                    worldMap.remove(entry.packedPos)
                     return@repeat
                 }
 
@@ -166,9 +225,8 @@ object FrostWalkerUtil {
                 checkPos.set(x, y, z)
                 val state = nmsLevel.getBlockState(checkPos)
 
-                // If the block was already broken or replaced, stop tracking it
                 if (state.block !== Blocks.FROSTED_ICE) {
-                    trackedPositions[entry.worldUid]?.remove(entry.packedPos)
+                    worldMap.remove(entry.packedPos)
                     return@repeat
                 }
 
@@ -176,14 +234,13 @@ object FrostWalkerUtil {
                 val immutablePos = checkPos.immutable()
 
                 if (age < 3) {
-                    // Advance visual crack stage (0 -> 1 -> 2 -> 3)
-                    nmsLevel.setBlockAndUpdate(immutablePos, state.setValue(FrostedIceBlock.AGE, age + 1))
+                    // Visual-only update (UPDATE_CLIENTS) prevents neighbor physics churn under boats
+                    nmsLevel.setBlock(immutablePos, state.setValue(FrostedIceBlock.AGE, age + 1), Block.UPDATE_CLIENTS)
                     entry.nextCrackTick = currentTick + rng.nextInt(20, 41)
                     meltingEntries.addLast(entry)
                 } else {
-                    // Final stage: melt cleanly back into source water
                     nmsLevel.setBlockAndUpdate(immutablePos, waterState)
-                    trackedPositions[entry.worldUid]?.remove(entry.packedPos)
+                    worldMap.remove(entry.packedPos)
                 }
             }
 
@@ -191,12 +248,9 @@ object FrostWalkerUtil {
         }, 10L, 10L)
     }
 
-    /**
-     * Immediately melts any tracked frosted ice inside a chunk that is about to unload.
-     */
     fun flushChunk(world: World, chunkX: Int, chunkZ: Int) {
-        val worldSet = trackedPositions[world.uid] ?: return
-        if (worldSet.isEmpty()) return
+        val worldMap = trackedPositions[world.uid] ?: return
+        if (worldMap.isEmpty()) return
 
         val nmsLevel = (world as CraftWorld).handle
         val waterState = Blocks.WATER.defaultBlockState()
@@ -214,15 +268,16 @@ object FrostWalkerUtil {
                 if (nmsLevel.getBlockState(checkPos).block === Blocks.FROSTED_ICE) {
                     nmsLevel.setBlockAndUpdate(checkPos.immutable(), waterState)
                 }
-                worldSet.remove(entry.packedPos)
+                worldMap.remove(entry.packedPos)
                 iterator.remove()
             }
         }
+
+        if (worldMap.isEmpty()) {
+            trackedPositions.remove(world.uid)
+        }
     }
 
-    /**
-     * Melts all remaining temporary frosted ice on plugin disable/shutdown.
-     */
     fun cleanup() {
         meltTask?.cancel()
         meltTask = null
