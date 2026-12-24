@@ -1,5 +1,6 @@
 package project.kompass.tweakskompass.listener
 
+import com.destroystokyo.paper.event.server.ServerTickEndEvent
 import com.github.retrooper.packetevents.PacketEvents
 import com.github.retrooper.packetevents.event.PacketListenerAbstract
 import com.github.retrooper.packetevents.event.PacketListenerPriority
@@ -17,22 +18,33 @@ import org.bukkit.event.block.Action
 import org.bukkit.event.player.PlayerGameModeChangeEvent
 import org.bukkit.event.player.PlayerInteractEvent
 import org.bukkit.event.player.PlayerJoinEvent
+import org.bukkit.event.player.PlayerQuitEvent
 import org.bukkit.event.player.PlayerRespawnEvent
 import project.kompass.tweakskompass.TweaksKompass
 import project.kompass.tweakskompass.util.isFood
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 class AlwaysEatListener(private val plugin: TweaksKompass) :
     PacketListenerAbstract(PacketListenerPriority.NORMAL), Listener {
 
-    private val isAlwaysEatEnabled: Boolean
-        get() = plugin.config.getBoolean("food-and-storage.always-eat.enabled", true)
+    private val pendingInvulnReset = ConcurrentHashMap.newKeySet<UUID>()
+    private var isAlwaysEatEnabled = true
+
+    init {
+        reloadConfig()
+    }
+
+    fun reloadConfig() {
+        isAlwaysEatEnabled = plugin.config.getBoolean("food-and-storage.always-eat.enabled", true)
+    }
 
     fun registerPacketListener() {
         PacketEvents.getAPI().eventManager.registerListener(this)
     }
 
-    // 1. Client-Side Ability Spoof: Sets 'isInGodMode = true' on outgoing ability packets
-    // so the client's Player#canEat() always returns true at 20/20 hunger without altering item components.
+    // 1. Client-Side Ability Spoof: sets isInGodMode = true on outgoing ability packets
+    // so the client's Player#canEat() returns true at 20/20 hunger without mutating item components.
     override fun onPacketSend(event: PacketSendEvent) {
         if (event.packetType != PacketType.Play.Server.PLAYER_ABILITIES) return
         if (!isAlwaysEatEnabled) return
@@ -44,8 +56,8 @@ class AlwaysEatListener(private val plugin: TweaksKompass) :
         }
     }
 
-    // 2. Server-Side Handshake: Temporarily enables invulnerable flag during the UseItem interaction
-    // so the server's FoodProperties#canConsume allows starting the eating animation at 20/20 hunger.
+    // 2. Server-Side Handshake: temporarily enables invulnerable during UseItem processing,
+    // then clears it at the end of the exact same tick via ServerTickEndEvent (0 task allocations).
     @EventHandler(priority = EventPriority.LOWEST)
     fun onPlayerInteract(event: PlayerInteractEvent) {
         if (!isAlwaysEatEnabled) return
@@ -59,13 +71,23 @@ class AlwaysEatListener(private val plugin: TweaksKompass) :
             val nmsPlayer = (player as CraftPlayer).handle
             if (!nmsPlayer.abilities.invulnerable) {
                 nmsPlayer.abilities.invulnerable = true
+                pendingInvulnReset.add(player.uniqueId)
+            }
+        }
+    }
 
-                // Reset immediately on the same tick after UseItem processing finishes
-                Bukkit.getScheduler().runTask(plugin, Runnable {
-                    if (player.isOnline && player.gameMode != GameMode.CREATIVE && player.gameMode != GameMode.SPECTATOR) {
-                        nmsPlayer.abilities.invulnerable = false
-                    }
-                })
+    @EventHandler
+    fun onServerTickEnd(event: ServerTickEndEvent) {
+        if (pendingInvulnReset.isEmpty()) return
+
+        val iterator = pendingInvulnReset.iterator()
+        while (iterator.hasNext()) {
+            val uuid = iterator.next()
+            iterator.remove()
+
+            val player = Bukkit.getPlayer(uuid) ?: continue
+            if (player.gameMode != GameMode.CREATIVE && player.gameMode != GameMode.SPECTATOR) {
+                (player as CraftPlayer).handle.abilities.invulnerable = false
             }
         }
     }
@@ -96,9 +118,14 @@ class AlwaysEatListener(private val plugin: TweaksKompass) :
         })
     }
 
+    @EventHandler
+    fun onPlayerQuit(event: PlayerQuitEvent) {
+        pendingInvulnReset.remove(event.player.uniqueId)
+    }
+
     private fun sendAlwaysEatAbilities(player: Player) {
         val wrapper = WrapperPlayServerPlayerAbilities(
-            true, // isInGodMode (invulnerable flag)
+            true,
             player.isFlying,
             player.allowFlight,
             player.gameMode == GameMode.CREATIVE,

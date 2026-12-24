@@ -26,19 +26,36 @@ import org.bukkit.event.player.*
 import org.bukkit.inventory.EquipmentSlot
 import org.bukkit.inventory.ItemStack
 import project.kompass.tweakskompass.TweaksKompass
+import java.lang.reflect.Method
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ThreadLocalRandom
 
 class CustomFoodListener(
     private val plugin: TweaksKompass,
     private val foodManager: CustomFoodManager
 ) : Listener {
 
-    private fun isFoodEnabled(): Boolean {
-        return plugin.config.getBoolean("custom-foods.enabled", true)
+    private var isFoodEnabled = true
+    private var isAlwaysEat = true
+
+    private var papiChecked = false
+    private var papiSetPlaceholders: Method? = null
+
+    init {
+        reloadConfig()
+    }
+
+    fun reloadConfig() {
+        val cfg = plugin.config
+        isFoodEnabled = cfg.getBoolean("custom-foods.enabled", true)
+        isAlwaysEat = cfg.getBoolean("food-and-storage.always-eat.enabled", true)
     }
 
     // 1. Cake Eating (Always-Eat & Custom Slice Stats)
     @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
     fun onCakeInteract(event: PlayerInteractEvent) {
+        if (!isFoodEnabled) return
         if (event.action != Action.RIGHT_CLICK_BLOCK) return
         if (event.hand != EquipmentSlot.HAND) return
 
@@ -48,7 +65,6 @@ class CustomFoodListener(
         val isCandleCake = Tag.CANDLE_CAKES.isTagged(blockType)
 
         if (!isNormalCake && !isCandleCake) return
-        if (!isFoodEnabled()) return
 
         val player = event.player
         if (player.gameMode == GameMode.SPECTATOR) return
@@ -59,7 +75,6 @@ class CustomFoodListener(
             if (cakeData != null && cakeData.bites == 0) return
         }
 
-        val isAlwaysEat = plugin.config.getBoolean("food-and-storage.always-eat.enabled", true)
         if (player.foodLevel >= 20 && !isAlwaysEat) return
 
         val configured = foodManager.getFood(Material.CAKE)
@@ -121,7 +136,7 @@ class CustomFoodListener(
     // 2. Cooking & Furnace Sync
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     fun onFurnaceSmelt(event: FurnaceSmeltEvent) {
-        if (!isFoodEnabled()) return
+        if (!isFoodEnabled) return
         val result = event.result
         if (foodManager.isConfiguredFood(result.type)) {
             foodManager.applyFoodComponents(result)
@@ -131,7 +146,7 @@ class CustomFoodListener(
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     fun onCampfireCook(event: BlockCookEvent) {
-        if (!isFoodEnabled()) return
+        if (!isFoodEnabled) return
         val result = event.result
         if (foodManager.isConfiguredFood(result.type)) {
             foodManager.applyFoodComponents(result)
@@ -141,7 +156,7 @@ class CustomFoodListener(
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     fun onMobFoodDrops(event: EntityDeathEvent) {
-        if (!isFoodEnabled()) return
+        if (!isFoodEnabled) return
         for (drop in event.drops) {
             if (foodManager.isConfiguredFood(drop.type)) {
                 foodManager.applyFoodComponents(drop)
@@ -152,10 +167,8 @@ class CustomFoodListener(
     // 3. Inventory Clicking & Creative Guard (Prevents Creative Cursor Duplication)
     @EventHandler(priority = EventPriority.LOWEST)
     fun onInventoryClick(event: InventoryClickEvent) {
-        if (!isFoodEnabled()) return
+        if (!isFoodEnabled) return
 
-        // In Creative mode, event.cursor is the slot payload, NOT the mouse cursor.
-        // Calling event.view.setCursor() here duplicates items onto the cursor!
         if (event is InventoryCreativeEvent) {
             val creativeItem = event.cursor
             if (foodManager.isConfiguredFood(creativeItem.type)) {
@@ -172,7 +185,7 @@ class CustomFoodListener(
         if (current != null && foodManager.isConfiguredFood(current.type)) {
             foodManager.applyFoodComponents(current)
         }
-        if (cursor != null && foodManager.isConfiguredFood(cursor.type)) {
+        if (foodManager.isConfiguredFood(cursor.type)) {
             foodManager.applyFoodComponents(cursor)
         }
 
@@ -191,7 +204,7 @@ class CustomFoodListener(
 
     @EventHandler(priority = EventPriority.LOWEST)
     fun onCraft(event: CraftItemEvent) {
-        if (!isFoodEnabled()) return
+        if (!isFoodEnabled) return
         val player = event.whoClicked as? Player ?: return
 
         Bukkit.getScheduler().runTask(plugin, Runnable {
@@ -207,7 +220,7 @@ class CustomFoodListener(
 
     @EventHandler(priority = EventPriority.LOWEST)
     fun onPickup(event: EntityPickupItemEvent) {
-        if (!isFoodEnabled()) return
+        if (!isFoodEnabled) return
         val item = event.item.itemStack
         if (foodManager.isConfiguredFood(item.type)) {
             foodManager.applyFoodComponents(item)
@@ -217,7 +230,7 @@ class CustomFoodListener(
 
     @EventHandler(priority = EventPriority.LOWEST)
     fun onJoin(event: PlayerJoinEvent) {
-        if (!isFoodEnabled()) return
+        if (!isFoodEnabled) return
         for (item in event.player.inventory.storageContents) {
             if (item != null && foodManager.isConfiguredFood(item.type)) {
                 foodManager.applyFoodComponents(item)
@@ -227,7 +240,7 @@ class CustomFoodListener(
 
     @EventHandler(priority = EventPriority.LOWEST)
     fun onHeld(event: PlayerItemHeldEvent) {
-        if (!isFoodEnabled()) return
+        if (!isFoodEnabled) return
         val item = event.player.inventory.getItem(event.newSlot) ?: return
         if (foodManager.isConfiguredFood(item.type)) {
             foodManager.applyFoodComponents(item)
@@ -237,7 +250,7 @@ class CustomFoodListener(
     // 4. Standard Eating (Non-Instant Foods)
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     fun onPlayerConsume(event: PlayerItemConsumeEvent) {
-        if (!isFoodEnabled()) return
+        if (!isFoodEnabled) return
         val player = event.player
         val item = event.item
         val configured = foodManager.getFood(item.type) ?: return
@@ -256,7 +269,7 @@ class CustomFoodListener(
     // 5. Instant Eat
     @EventHandler(priority = EventPriority.HIGH)
     fun onInstantEat(event: PlayerInteractEvent) {
-        if (!isFoodEnabled()) return
+        if (!isFoodEnabled) return
         if (event.action != Action.RIGHT_CLICK_AIR && event.action != Action.RIGHT_CLICK_BLOCK) return
 
         val player = event.player
@@ -303,8 +316,9 @@ class CustomFoodListener(
     }
 
     private fun executeFoodEffects(player: Player, food: ConfiguredFood) {
+        val rng = ThreadLocalRandom.current()
         for (entry in food.effects) {
-            if (Math.random() <= entry.chance) {
+            if (rng.nextDouble() <= entry.chance) {
                 player.addPotionEffect(entry.effect)
             }
         }
@@ -322,13 +336,31 @@ class CustomFoodListener(
         }
     }
 
+    private fun resolvePapiMethod(): Method? {
+        if (!papiChecked) {
+            papiChecked = true
+            if (Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI")) {
+                papiSetPlaceholders = try {
+                    val papiClass = Class.forName("me.clip.placeholderapi.PlaceholderAPI")
+                    papiClass.getMethod("setPlaceholders", Player::class.java, String::class.java)
+                } catch (e: ReflectiveOperationException) {
+                    plugin.logger.warning("[FoodSystem] Could not hook PlaceholderAPI: ${e.message}")
+                    null
+                }
+            }
+        }
+        return papiSetPlaceholders
+    }
+
     private fun parsePlaceholders(player: Player, text: String): String {
-        if (Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI")) {
+        val method = resolvePapiMethod()
+        if (method != null) {
             try {
-                val papiClass = Class.forName("me.clip.placeholderapi.PlaceholderAPI")
-                val setPlaceholders = papiClass.getMethod("setPlaceholders", Player::class.java, String::class.java)
-                return setPlaceholders.invoke(null, player, text) as String
-            } catch (ignored: Throwable) {}
+                val result = method.invoke(null, player, text) as? String
+                if (result != null) return result
+            } catch (e: ReflectiveOperationException) {
+                plugin.logger.warning("[FoodSystem] Failed to invoke PlaceholderAPI: ${e.message}")
+            }
         }
         return text.replace("%player_name%", player.name)
     }
@@ -343,7 +375,9 @@ class CustomFoodListener(
                 val until = foodManager.globalCooldowns[uuid] ?: 0L
                 if (until > now) {
                     val remaining = ((until - now) / 1000.0).coerceAtLeast(0.1)
-                    player.sendMessage(Component.text("You must wait %.1fs before eating again!".format(remaining), NamedTextColor.RED))
+                    player.sendMessage(
+                        Component.text(String.format(Locale.US, "You must wait %.1fs before eating again!", remaining), NamedTextColor.RED)
+                    )
                     return true
                 }
             }
@@ -352,7 +386,9 @@ class CustomFoodListener(
                 val until = userMap?.get(food.material) ?: 0L
                 if (until > now) {
                     val remaining = ((until - now) / 1000.0).coerceAtLeast(0.1)
-                    player.sendMessage(Component.text("You must wait %.1fs before eating %s again!".format(remaining, food.material.name), NamedTextColor.RED))
+                    player.sendMessage(
+                        Component.text(String.format(Locale.US, "You must wait %.1fs before eating %s again!", remaining, food.material.name), NamedTextColor.RED)
+                    )
                     return true
                 }
             }
@@ -371,7 +407,7 @@ class CustomFoodListener(
             }
             FoodCooldownType.PERSONAL -> {
                 if (food.cooldownSeconds > 0) {
-                    val userMap = foodManager.personalCooldowns.computeIfAbsent(uuid) { java.util.concurrent.ConcurrentHashMap() }
+                    val userMap = foodManager.personalCooldowns.computeIfAbsent(uuid) { ConcurrentHashMap() }
                     userMap[food.material] = now + (food.cooldownSeconds * 1000).toLong()
                 }
             }

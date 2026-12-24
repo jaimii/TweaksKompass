@@ -1,9 +1,9 @@
 package project.kompass.tweakskompass.listener
 
+import net.kyori.adventure.text.Component
 import org.bukkit.Bukkit
 import org.bukkit.GameMode
 import org.bukkit.Location
-import org.bukkit.Material
 import org.bukkit.Sound
 import org.bukkit.attribute.Attribute
 import org.bukkit.block.BlockFace
@@ -22,16 +22,32 @@ import org.bukkit.event.world.ChunkUnloadEvent
 import org.bukkit.inventory.EquipmentSlot
 import org.bukkit.inventory.ItemStack
 import org.bukkit.inventory.meta.Damageable
-import org.bukkit.inventory.meta.EnchantmentStorageMeta
 import org.bukkit.scheduler.BukkitRunnable
+import org.bukkit.scheduler.BukkitTask
 import project.kompass.tweakskompass.TweaksKompass
-import java.util.*
+import project.kompass.tweakskompass.util.AnvilEnchantmentRules
+import java.util.EnumSet
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ThreadLocalRandom
 
 class PetTweaksListener(private val plugin: TweaksKompass) : Listener {
 
     private val lastAlertTime = ConcurrentHashMap<UUID, Long>()
+    private var distanceTask: BukkitTask? = null
+
+    private var armorEnabled = true
+    private var allowCrossProtection = true
+
+    private var teleportEnabled = true
+    private var teleportOnPlayerTeleport = true
+    private var teleportOnChunkUnload = true
+    private var crossWorld = true
+    private var keepChunkLoadedSeconds = 0
+    private var distanceTeleportEnabled = true
+    private var maxDistanceSq = 24.0 * 24.0
+    private var searchRadius = 36.0
+    private var checkIntervalTicks = 60L
 
     private var retreatEnabled = true
     private var healthThreshold = 0.30
@@ -50,12 +66,21 @@ class PetTweaksListener(private val plugin: TweaksKompass) : Listener {
             EntityType.HORSE, EntityType.DONKEY, EntityType.MULE,
             EntityType.ZOMBIE_HORSE, EntityType.SKELETON_HORSE,
             EntityType.LLAMA, EntityType.TRADER_LLAMA, EntityType.WOLF
-        )
+        ).apply {
+            for (name in listOf("NAUTILUS", "ZOMBIE_NAUTILUS")) {
+                runCatching { EntityType.valueOf(name) }.getOrNull()?.let { add(it) }
+            }
+        }
 
         private val ALLOWED_PET_ENCHANTS: Set<Enchantment> = setOf(
             Enchantment.PROTECTION, Enchantment.FIRE_PROTECTION,
             Enchantment.BLAST_PROTECTION, Enchantment.PROJECTILE_PROTECTION,
             Enchantment.THORNS, Enchantment.UNBREAKING, Enchantment.MENDING
+        )
+
+        private val SAFE_OFFSETS = arrayOf(
+            intArrayOf(1, 0), intArrayOf(-1, 0), intArrayOf(0, 1),
+            intArrayOf(0, -1), intArrayOf(1, 1), intArrayOf(-1, -1)
         )
     }
 
@@ -65,17 +90,32 @@ class PetTweaksListener(private val plugin: TweaksKompass) : Listener {
 
     fun reloadConfig() {
         val cfg = plugin.config
+        armorEnabled = cfg.getBoolean("pet-tweaks.armor.enabled", true)
+        allowCrossProtection = cfg.getBoolean("pet-tweaks.armor.allow-cross-protection", true)
+
+        teleportEnabled = cfg.getBoolean("pet-tweaks.teleportation.enabled", true)
+        teleportOnPlayerTeleport = cfg.getBoolean("pet-tweaks.teleportation.teleport-on-player-teleport", true)
+        teleportOnChunkUnload = cfg.getBoolean("pet-tweaks.teleportation.teleport-on-chunk-unload", true)
+        crossWorld = cfg.getBoolean("pet-tweaks.teleportation.cross-world", true)
+        keepChunkLoadedSeconds = cfg.getInt("pet-tweaks.teleportation.keep-chunk-loaded-seconds", 0).coerceAtLeast(0)
+        distanceTeleportEnabled = cfg.getBoolean("pet-tweaks.teleportation.distance-teleport.enabled", true)
+        val maxDist = cfg.getDouble("pet-tweaks.teleportation.distance-teleport.max-distance", 24.0).coerceAtLeast(4.0)
+        maxDistanceSq = maxDist * maxDist
+        searchRadius = (maxDist + 12.0).coerceIn(24.0, 40.0)
+        val newInterval = cfg.getInt("pet-tweaks.teleportation.distance-teleport.check-interval", 60).toLong().coerceAtLeast(20L)
+
         retreatEnabled = cfg.getBoolean("pet-tweaks.retreat.enabled", true)
-        healthThreshold = cfg.getDouble("pet-tweaks.retreat.health-threshold", 0.30)
+        healthThreshold = cfg.getDouble("pet-tweaks.retreat.health-threshold", 0.30).coerceIn(0.05, 0.95)
         fleeToOwner = cfg.getBoolean("pet-tweaks.retreat.flee-to-owner", true)
         playRetreatSound = cfg.getBoolean("pet-tweaks.retreat.play-sound", true)
         alertOwner = cfg.getBoolean("pet-tweaks.retreat.alert-owner", true)
-    }
 
-    private fun isPetArmor(item: ItemStack?): Boolean {
-        if (item == null || item.type == Material.AIR) return false
-        val name = item.type.name
-        return name == "WOLF_ARMOR" || name.contains("HORSE_ARMOR") || name.contains("NAUTILUS")
+        if (distanceTask != null && newInterval != checkIntervalTicks) {
+            checkIntervalTicks = newInterval
+            startTasks()
+        } else {
+            checkIntervalTicks = newInterval
+        }
     }
 
     private fun isLowHealth(pet: LivingEntity): Boolean {
@@ -159,26 +199,33 @@ class PetTweaksListener(private val plugin: TweaksKompass) : Listener {
     // 2. Enchantable Pet Armor
     @EventHandler
     fun onAnvilUse(event: PrepareAnvilEvent) {
-        if (!plugin.config.getBoolean("pet-tweaks.armor.enabled", true)) return
+        if (!armorEnabled) return
 
         val first = event.inventory.getItem(0) ?: return
         val second = event.inventory.getItem(1) ?: return
-        if (!isPetArmor(first)) return
+        if (!AnvilEnchantmentRules.isPetArmor(first)) return
+
+        val incoming = AnvilEnchantmentRules.extractIncomingEnchants(second)
+        if (incoming.isEmpty()) return
 
         val result = first.clone()
-        val incoming = if (second.type == Material.ENCHANTED_BOOK) {
-            (second.itemMeta as? EnchantmentStorageMeta)?.storedEnchants ?: emptyMap()
-        } else {
-            second.enchantments
-        }
-
         var added = 0
+
         for ((enchant, incomingLvl) in incoming) {
-            if (!ALLOWED_PET_ENCHANTS.contains(enchant)) continue
+            if (enchant !in ALLOWED_PET_ENCHANTS) continue
+
+            if (!allowCrossProtection && enchant in AnvilEnchantmentRules.PROTECTION_ENCHANTS) {
+                val hasConflictingProtection = result.enchantments.keys.any { existing ->
+                    existing != enchant && existing in AnvilEnchantmentRules.PROTECTION_ENCHANTS
+                }
+                if (hasConflictingProtection) continue
+            }
 
             val curLvl = result.getEnchantmentLevel(enchant)
-            var nextLvl = if (curLvl == incomingLvl) curLvl + 1 else maxOf(curLvl, incomingLvl)
-            nextLvl = minOf(nextLvl, enchant.maxLevel)
+            val nextLvl = minOf(
+                if (curLvl == incomingLvl) curLvl + 1 else maxOf(curLvl, incomingLvl),
+                enchant.maxLevel
+            )
 
             if (nextLvl > curLvl) {
                 result.addUnsafeEnchantment(enchant, nextLvl)
@@ -187,12 +234,14 @@ class PetTweaksListener(private val plugin: TweaksKompass) : Listener {
         }
 
         if (added > 0) {
-            val meta = result.itemMeta
             val renameText = event.view.renameText
             if (!renameText.isNullOrEmpty()) {
-                meta?.displayName(net.kyori.adventure.text.Component.text(renameText))
+                val meta = result.itemMeta
+                if (meta != null) {
+                    meta.displayName(Component.text(renameText))
+                    result.itemMeta = meta
+                }
             }
-            result.itemMeta = meta
             event.result = result
             event.view.repairCost = minOf(added, 5)
         }
@@ -200,39 +249,39 @@ class PetTweaksListener(private val plugin: TweaksKompass) : Listener {
 
     @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
     fun onPetDamageReduction(event: EntityDamageEvent) {
-        if (!plugin.config.getBoolean("pet-tweaks.armor.enabled", true)) return
+        if (!armorEnabled) return
         val entity = event.entity as? LivingEntity ?: return
-        if (!PET_ARMOR_ENTITY_TYPES.contains(entity.type)) return
+        if (entity.type !in PET_ARMOR_ENTITY_TYPES) return
 
         val armor = getEquippedPetArmor(entity) ?: return
         var damage = event.damage
 
-        if (armor.containsEnchantment(Enchantment.PROTECTION)) {
-            val level = armor.getEnchantmentLevel(Enchantment.PROTECTION)
-            damage *= (1.0 - minOf(0.8, level * 0.04))
+        val protLevel = armor.getEnchantmentLevel(Enchantment.PROTECTION)
+        if (protLevel > 0) {
+            damage *= (1.0 - minOf(0.8, protLevel * 0.04))
         }
 
         val cause = event.cause
         if (cause == EntityDamageEvent.DamageCause.FIRE || cause == EntityDamageEvent.DamageCause.FIRE_TICK ||
             cause == EntityDamageEvent.DamageCause.LAVA || cause == EntityDamageEvent.DamageCause.MELTING
         ) {
-            if (armor.containsEnchantment(Enchantment.FIRE_PROTECTION)) {
-                val level = armor.getEnchantmentLevel(Enchantment.FIRE_PROTECTION)
-                damage *= (1.0 - minOf(0.8, level * 0.08))
+            val fireProt = armor.getEnchantmentLevel(Enchantment.FIRE_PROTECTION)
+            if (fireProt > 0) {
+                damage *= (1.0 - minOf(0.8, fireProt * 0.08))
             }
         }
 
         if (cause == EntityDamageEvent.DamageCause.BLOCK_EXPLOSION || cause == EntityDamageEvent.DamageCause.ENTITY_EXPLOSION) {
-            if (armor.containsEnchantment(Enchantment.BLAST_PROTECTION)) {
-                val level = armor.getEnchantmentLevel(Enchantment.BLAST_PROTECTION)
-                damage *= (1.0 - minOf(0.8, level * 0.08))
+            val blastProt = armor.getEnchantmentLevel(Enchantment.BLAST_PROTECTION)
+            if (blastProt > 0) {
+                damage *= (1.0 - minOf(0.8, blastProt * 0.08))
             }
         }
 
         if (event is EntityDamageByEntityEvent && event.damager is Projectile) {
-            if (armor.containsEnchantment(Enchantment.PROJECTILE_PROTECTION)) {
-                val level = armor.getEnchantmentLevel(Enchantment.PROJECTILE_PROTECTION)
-                damage *= (1.0 - minOf(0.8, level * 0.08))
+            val projProt = armor.getEnchantmentLevel(Enchantment.PROJECTILE_PROTECTION)
+            if (projProt > 0) {
+                damage *= (1.0 - minOf(0.8, projProt * 0.08))
             }
         }
 
@@ -241,17 +290,18 @@ class PetTweaksListener(private val plugin: TweaksKompass) : Listener {
 
     @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
     fun onPetThornsDamage(event: EntityDamageByEntityEvent) {
-        if (!plugin.config.getBoolean("pet-tweaks.armor.enabled", true)) return
+        if (!armorEnabled) return
         val entity = event.entity as? LivingEntity ?: return
-        if (!PET_ARMOR_ENTITY_TYPES.contains(entity.type)) return
+        if (entity.type !in PET_ARMOR_ENTITY_TYPES) return
 
         val attacker = event.damager as? LivingEntity ?: return
         val armor = getEquippedPetArmor(entity) ?: return
 
-        if (armor.containsEnchantment(Enchantment.THORNS)) {
-            val level = armor.getEnchantmentLevel(Enchantment.THORNS)
-            if (ThreadLocalRandom.current().nextDouble() < level * 0.15) {
-                val thornsDamage = 1.0 + ThreadLocalRandom.current().nextInt(4)
+        val level = armor.getEnchantmentLevel(Enchantment.THORNS)
+        if (level > 0) {
+            val rng = ThreadLocalRandom.current()
+            if (rng.nextDouble() < level * 0.15) {
+                val thornsDamage = 1.0 + rng.nextInt(4)
                 attacker.damage(thornsDamage, entity)
                 entity.world.playSound(entity.location, Sound.ENCHANT_THORNS_HIT, 1.0f, 1.0f)
                 damagePetArmorDurability(entity, armor, 2)
@@ -262,29 +312,27 @@ class PetTweaksListener(private val plugin: TweaksKompass) : Listener {
     private fun getEquippedPetArmor(entity: LivingEntity): ItemStack? {
         val equipment = entity.equipment ?: return null
         var armor = equipment.getItem(EquipmentSlot.BODY)
-        if (armor == null || armor.type == Material.AIR) {
+        if (armor.type.isAir) {
             armor = equipment.getItem(EquipmentSlot.CHEST)
         }
-        return if (isPetArmor(armor)) armor else null
+        return if (AnvilEnchantmentRules.isPetArmor(armor)) armor else null
     }
 
     private fun damagePetArmorDurability(entity: LivingEntity, armor: ItemStack, amount: Int) {
         if (armor.type.maxDurability <= 0) return
 
         val meta = armor.itemMeta as? Damageable ?: return
-        if (armor.containsEnchantment(Enchantment.UNBREAKING)) {
-            val level = armor.getEnchantmentLevel(Enchantment.UNBREAKING)
-            if (ThreadLocalRandom.current().nextDouble() >= (1.0 / (level + 1))) return
+        val unbreaking = armor.getEnchantmentLevel(Enchantment.UNBREAKING)
+        if (unbreaking > 0 && ThreadLocalRandom.current().nextDouble() >= (1.0 / (unbreaking + 1))) {
+            return
         }
 
         val newDamage = meta.damage + amount
         if (newDamage >= armor.type.maxDurability) {
             entity.world.playSound(entity.location, Sound.ENTITY_ITEM_BREAK, 1.0f, 1.0f)
-            val equipment = entity.equipment
-            if (equipment != null) {
-                val slot = if (equipment.getItem(EquipmentSlot.BODY) != null) EquipmentSlot.BODY else EquipmentSlot.CHEST
-                equipment.setItem(slot, null)
-            }
+            val equipment = entity.equipment ?: return
+            val slot = if (!equipment.getItem(EquipmentSlot.BODY).type.isAir) EquipmentSlot.BODY else EquipmentSlot.CHEST
+            equipment.setItem(slot, null)
         } else {
             meta.damage = newDamage
             armor.itemMeta = meta
@@ -293,16 +341,10 @@ class PetTweaksListener(private val plugin: TweaksKompass) : Listener {
 
     // 3. Companion Pet Teleportation & Rescue (Dogs, Cats, Parrots Only)
     fun startTasks() {
-        val interval = plugin.config.getInt("pet-tweaks.teleportation.distance-teleport.check-interval", 60).toLong().coerceAtLeast(20L)
-
-        object : BukkitRunnable() {
+        distanceTask?.cancel()
+        distanceTask = object : BukkitRunnable() {
             override fun run() {
-                if (!plugin.config.getBoolean("pet-tweaks.teleportation.enabled", true)) return
-                if (!plugin.config.getBoolean("pet-tweaks.teleportation.distance-teleport.enabled", true)) return
-
-                val maxDist = plugin.config.getDouble("pet-tweaks.teleportation.distance-teleport.max-distance", 24.0)
-                val maxDistSq = maxDist * maxDist
-                val searchRadius = (maxDist + 12.0).coerceIn(24.0, 40.0)
+                if (!teleportEnabled || !distanceTeleportEnabled) return
 
                 for (player in Bukkit.getOnlinePlayers()) {
                     if (!player.isValid || player.isDead || player.gameMode == GameMode.SPECTATOR) continue
@@ -318,34 +360,35 @@ class PetTweaksListener(private val plugin: TweaksKompass) : Listener {
                     }
 
                     for (nearby in nearbyPets) {
-                        if (nearby.isValid && !nearby.isDead && nearby.location.distanceSquared(pLoc) >= maxDistSq) {
+                        if (nearby.isValid && !nearby.isDead && nearby.location.distanceSquared(pLoc) >= maxDistanceSq) {
                             teleportPetSafely(nearby, pLoc)
                         }
                     }
                 }
             }
-        }.runTaskTimer(plugin, interval, interval)
+        }.runTaskTimer(plugin, checkIntervalTicks, checkIntervalTicks)
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onPlayerTeleport(event: PlayerTeleportEvent) {
-        if (!plugin.config.getBoolean("pet-tweaks.teleportation.enabled", true)) return
-        if (!plugin.config.getBoolean("pet-tweaks.teleportation.teleport-on-player-teleport", true)) return
+        if (!teleportEnabled || !teleportOnPlayerTeleport) return
 
         val player = event.player
         val from = event.from
-        val to = event.to // Non-nullable in Paper 26.3 (removed redundant ?: return)
+        val to = event.to
 
-        val keepSeconds = plugin.config.getInt("pet-tweaks.teleportation.keep-chunk-loaded-seconds", 0)
-        if (keepSeconds > 0) {
+        if (keepChunkLoadedSeconds > 0) {
             val fromChunk = from.chunk
             if (!fromChunk.isForceLoaded) {
                 fromChunk.addPluginChunkTicket(plugin)
-                plugin.server.scheduler.runTaskLater(plugin, Runnable { fromChunk.removePluginChunkTicket(plugin) }, keepSeconds * 20L)
+                plugin.server.scheduler.runTaskLater(
+                    plugin,
+                    Runnable { fromChunk.removePluginChunkTicket(plugin) },
+                    keepChunkLoadedSeconds * 20L
+                )
             }
         }
 
-        val crossWorld = plugin.config.getBoolean("pet-tweaks.teleportation.cross-world", true)
         if (!crossWorld && from.world != to.world) return
 
         val fromWorld = from.world ?: return
@@ -371,12 +414,9 @@ class PetTweaksListener(private val plugin: TweaksKompass) : Listener {
 
     @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
     fun onChunkUnload(event: ChunkUnloadEvent) {
-        if (!plugin.config.getBoolean("pet-tweaks.teleportation.enabled", true)) return
-        if (!plugin.config.getBoolean("pet-tweaks.teleportation.teleport-on-chunk-unload", true)) return
+        if (!teleportEnabled || !teleportOnChunkUnload) return
 
         val chunk = event.chunk
-        val crossWorld = plugin.config.getBoolean("pet-tweaks.teleportation.cross-world", true)
-
         for (entity in chunk.entities) {
             if (entity.type !in COMPANION_PET_TYPES) continue
             if (entity !is Tameable || !entity.isTamed) continue
@@ -391,18 +431,13 @@ class PetTweaksListener(private val plugin: TweaksKompass) : Listener {
     }
 
     private fun teleportPetSafely(pet: Entity, destination: Location) {
-        val targetLoc = findSafeLocation(destination) ?: destination
-        pet.teleport(targetLoc)
+        pet.teleport(findSafeLocation(destination))
         pet.fallDistance = 0f
     }
 
-    private fun findSafeLocation(center: Location): Location? {
+    private fun findSafeLocation(center: Location): Location {
         val baseBlock = center.block
-        val offsets = arrayOf(
-            intArrayOf(1, 0), intArrayOf(-1, 0), intArrayOf(0, 1),
-            intArrayOf(0, -1), intArrayOf(1, 1), intArrayOf(-1, -1)
-        )
-        for (offset in offsets) {
+        for (offset in SAFE_OFFSETS) {
             val candidate = baseBlock.getRelative(offset[0], 0, offset[1])
             val below = candidate.getRelative(BlockFace.DOWN)
             val above = candidate.getRelative(BlockFace.UP)

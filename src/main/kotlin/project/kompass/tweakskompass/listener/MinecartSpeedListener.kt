@@ -1,33 +1,54 @@
 package project.kompass.tweakskompass.listener
 
-import net.minecraft.core.BlockPos
-import net.minecraft.server.level.ServerLevel
-import net.minecraft.world.level.block.BaseRailBlock
-import net.minecraft.world.level.block.state.properties.RailShape
+import com.destroystokyo.paper.event.entity.EntityRemoveFromWorldEvent
 import org.bukkit.Bukkit
-import org.bukkit.craftbukkit.CraftWorld
+import org.bukkit.GameMode
+import org.bukkit.Material
+import org.bukkit.Sound
 import org.bukkit.entity.Minecart
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
+import org.bukkit.event.player.PlayerInteractEntityEvent
+import org.bukkit.event.player.PlayerQuitEvent
 import org.bukkit.event.vehicle.VehicleCreateEvent
-import org.bukkit.event.vehicle.VehicleMoveEvent
+import org.bukkit.event.vehicle.VehicleDestroyEvent
 import org.bukkit.event.world.ChunkLoadEvent
+import org.bukkit.inventory.EquipmentSlot
+import org.bukkit.scheduler.BukkitTask
+import org.bukkit.util.Vector
 import project.kompass.tweakskompass.TweaksKompass
-import kotlin.math.abs
-import kotlin.math.ceil
-import kotlin.math.sign
+import java.util.EnumSet
+import java.util.UUID
+import kotlin.math.sqrt
 
 class MinecartSpeedListener(private val plugin: TweaksKompass) : Listener {
 
-    // Main-thread reusable position avoids allocating BlockPos or CraftBlockData on VehicleMoveEvent
-    private val probePos = BlockPos.MutableBlockPos()
+    companion object {
+        // Matches IRON_CHAIN, COPPER_CHAIN variants, and legacy CHAIN cleanly
+        private val CHAIN_MATERIALS: Set<Material> = EnumSet.noneOf(Material::class.java).apply {
+            for (mat in Material.entries) {
+                val name = mat.name
+                if (name.startsWith("LEGACY_")) continue
+                if (name == "CHAIN" || name.endsWith("_CHAIN")) {
+                    add(mat)
+                }
+            }
+        }
+    }
+
+    // Maps front cart UUID -> trailing cart UUID; single self-canceling task runs only when non-empty
+    private val linkedCarts = HashMap<UUID, UUID>()
+    private val pendingLinks = HashMap<UUID, UUID>()
+    private var linkTask: BukkitTask? = null
 
     private var isEnabled = true
     private var maxSpeed = 2.5
-    private var cornerFixEnabled = true
-    private var cornerSpeed = 0.4
-    private var lookAheadSteps = 4
+    private var chainLinkingEnabled = true
+    private var linkDistance = 3.5
+    private var linkDistanceSq = 3.5 * 3.5
+    private var maxBreakDistanceSq = (3.5 * 3.0) * (3.5 * 3.0)
+    private var pullStrength = 0.15
 
     init {
         reloadConfig()
@@ -37,12 +58,23 @@ class MinecartSpeedListener(private val plugin: TweaksKompass) : Listener {
         val cfg = plugin.config
         isEnabled = cfg.getBoolean("minecart-settings.enabled", true)
         maxSpeed = cfg.getDouble("minecart-settings.max-speed", 2.5).coerceAtLeast(0.4)
-        cornerFixEnabled = cfg.getBoolean("minecart-settings.corner-fix.enabled", true)
-        cornerSpeed = cfg.getDouble("minecart-settings.corner-fix.corner-speed", 0.4).coerceIn(0.1, maxSpeed)
-        // Extra +1 block buffer guarantees high speeds (e.g. 2.5 bpt) brake before hitting slopes or corners
-        lookAheadSteps = (ceil(maxSpeed).toInt() + 1).coerceIn(2, 5)
+        chainLinkingEnabled = cfg.getBoolean("minecart-settings.chain-linking.enabled", true)
+        linkDistance = cfg.getDouble("minecart-settings.chain-linking.link-distance", 3.5).coerceIn(1.5, 8.0)
+        linkDistanceSq = linkDistance * linkDistance
+        maxBreakDistanceSq = (linkDistance * 3.0) * (linkDistance * 3.0)
+        pullStrength = cfg.getDouble("minecart-settings.chain-linking.pull-strength", 0.15).coerceIn(0.05, 0.5)
 
+        if (!isEnabled || !chainLinkingEnabled) {
+            cleanup()
+        }
         applyAllLoadedMinecarts()
+    }
+
+    fun cleanup() {
+        linkTask?.cancel()
+        linkTask = null
+        linkedCarts.clear()
+        pendingLinks.clear()
     }
 
     fun applyAllLoadedMinecarts() {
@@ -71,100 +103,141 @@ class MinecartSpeedListener(private val plugin: TweaksKompass) : Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.LOWEST)
-    fun onVehicleMove(event: VehicleMoveEvent) {
-        if (!isEnabled) return
-        val minecart = event.vehicle as? Minecart ?: return
+    // Link two minecarts with a Chain, or Sneak + Right-Click with empty hand to unlink
+    @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
+    fun onInteractMinecart(event: PlayerInteractEntityEvent) {
+        if (!isEnabled || !chainLinkingEnabled) return
+        if (event.hand != EquipmentSlot.HAND) return
+        val clickedCart = event.rightClicked as? Minecart ?: return
 
-        val from = event.from
-        val to = event.to
+        val player = event.player
+        val hand = player.inventory.itemInMainHand
+        val clickedId = clickedCart.uniqueId
 
-        val toX = to.blockX
-        val toY = to.blockY
-        val toZ = to.blockZ
-
-        // Block-Boundary Fast-Exit: Vanilla enforces maxSpeed within the same block
-        if (from.blockX == toX && from.blockY == toY && from.blockZ == toZ) {
+        // Sneak + empty hand unlinks any chain attached to this minecart
+        if (player.isSneaking && hand.type.isAir) {
+            val removed = unlinkCart(clickedId)
+            if (removed) {
+                event.isCancelled = true
+                clickedCart.world.playSound(clickedCart.location, Sound.BLOCK_CHAIN_BREAK, 1.0f, 1.0f)
+                player.sendRichMessage("<yellow>Minecart unlinked.</yellow>")
+            }
             return
         }
 
-        val deltaX = to.x - from.x
-        val deltaZ = to.z - from.z
-        if (abs(deltaX) < 0.001 && abs(deltaZ) < 0.001) return
+        if (!CHAIN_MATERIALS.contains(hand.type)) return
+        event.isCancelled = true
 
-        val bukkitWorld = to.world ?: return
-        val nmsLevel = (bukkitWorld as CraftWorld).handle
+        val pendingFirstId = pendingLinks.remove(player.uniqueId)
+        if (pendingFirstId != null && pendingFirstId != clickedId) {
+            val firstCart = Bukkit.getEntity(pendingFirstId) as? Minecart
+            if (firstCart != null && firstCart.isValid && firstCart.world == clickedCart.world) {
+                // Prevent circular 2-cart self-loop
+                if (linkedCarts[clickedId] == pendingFirstId) {
+                    linkedCarts.remove(clickedId)
+                }
+                linkedCarts[pendingFirstId] = clickedId
+                ensureLinkWorkerRunning()
 
-        if (cornerFixEnabled && requiresSlowdown(bukkitWorld, nmsLevel, toX, toY, toZ, deltaX, deltaZ)) {
-            if (minecart.maxSpeed != cornerSpeed) {
-                minecart.maxSpeed = cornerSpeed
-            }
+                clickedCart.world.playSound(clickedCart.location, Sound.BLOCK_CHAIN_PLACE, 1.0f, 1.1f)
+                player.sendRichMessage("<green>Minecarts linked!</green>")
 
-            if (abs(deltaX) > cornerSpeed || abs(deltaZ) > cornerSpeed) {
-                val vel = minecart.velocity
-                vel.x = vel.x.coerceIn(-cornerSpeed, cornerSpeed)
-                vel.z = vel.z.coerceIn(-cornerSpeed, cornerSpeed)
-                minecart.velocity = vel
-            }
-        } else {
-            if (minecart.maxSpeed != maxSpeed) {
-                minecart.maxSpeed = maxSpeed
-            }
-        }
-    }
-
-    private fun requiresSlowdown(
-        bukkitWorld: org.bukkit.World,
-        nmsLevel: ServerLevel,
-        x: Int,
-        y: Int,
-        z: Int,
-        deltaX: Double,
-        deltaZ: Double
-    ): Boolean {
-        val currentShape = getRailShapeAt(nmsLevel, x, y, z) ?: return false
-        if (isCurveOrSlope(currentShape)) return true
-
-        val dx = if (abs(deltaX) > 0.01) sign(deltaX).toInt() else 0
-        val dz = if (abs(deltaZ) > 0.01) sign(deltaZ).toInt() else 0
-        if (dx == 0 && dz == 0) return false
-
-        for (step in 1..lookAheadSteps) {
-            val nextX = x + dx * step
-            val nextZ = z + dz * step
-
-            if (!bukkitWorld.isChunkLoaded(nextX shr 4, nextZ shr 4)) {
-                return true
-            }
-
-            val nextShape = getRailShapeAt(nmsLevel, nextX, y, nextZ)
-            if (nextShape == null || isCurveOrSlope(nextShape)) {
-                return true
+                if (player.gameMode != GameMode.CREATIVE) {
+                    if (hand.amount <= 1) {
+                        player.inventory.setItemInMainHand(null)
+                    } else {
+                        hand.amount -= 1
+                    }
+                }
+                return
             }
         }
 
-        return false
+        pendingLinks[player.uniqueId] = clickedId
+        clickedCart.world.playSound(clickedCart.location, Sound.BLOCK_CHAIN_STEP, 0.8f, 1.2f)
+        player.sendRichMessage("<yellow>First minecart selected. Right-click another minecart with a chain to link.</yellow>")
     }
 
-    private fun isCurveOrSlope(shape: RailShape): Boolean {
-        return shape != RailShape.NORTH_SOUTH && shape != RailShape.EAST_WEST
+    private fun ensureLinkWorkerRunning() {
+        if (linkTask != null) return
+
+        linkTask = Bukkit.getScheduler().runTaskTimer(plugin, Runnable {
+            if (linkedCarts.isEmpty()) {
+                linkTask?.cancel()
+                linkTask = null
+                return@Runnable
+            }
+
+            val iterator = linkedCarts.entries.iterator()
+            while (iterator.hasNext()) {
+                val (frontId, backId) = iterator.next()
+                val front = Bukkit.getEntity(frontId) as? Minecart
+                val back = Bukkit.getEntity(backId) as? Minecart
+
+                if (front == null || back == null || !front.isValid || !back.isValid || front.world != back.world) {
+                    iterator.remove()
+                    continue
+                }
+
+                val dx = front.x - back.x
+                val dy = front.y - back.y
+                val dz = front.z - back.z
+                val distSq = dx * dx + dy * dy + dz * dz
+
+                if (distSq > maxBreakDistanceSq) {
+                    iterator.remove()
+                    continue
+                }
+
+                if (distSq > linkDistanceSq) {
+                    val invDist = 1.0 / sqrt(distSq)
+                    val vel = back.velocity
+                    back.velocity = Vector(
+                        vel.x + dx * invDist * pullStrength,
+                        vel.y + dy * invDist * pullStrength,
+                        vel.z + dz * invDist * pullStrength
+                    )
+                } else if (distSq < 1.0 && distSq > 0.0001) {
+                    val invDist = 1.0 / sqrt(distSq)
+                    val vel = back.velocity
+                    back.velocity = Vector(
+                        vel.x - dx * invDist * 0.05,
+                        vel.y,
+                        vel.z - dz * invDist * 0.05
+                    )
+                }
+            }
+        }, 1L, 1L)
     }
 
-    // Zero-allocation NMS rail shape lookup (avoids CraftBlockData wrapper creation)
-    private fun getRailShapeAt(nmsLevel: ServerLevel, x: Int, y: Int, z: Int): RailShape? {
-        readRailShape(nmsLevel, x, y, z)?.let { return it }
-        readRailShape(nmsLevel, x, y - 1, z)?.let { return it }
-        readRailShape(nmsLevel, x, y + 1, z)?.let { return it }
-        return null
-    }
-
-    private fun readRailShape(nmsLevel: ServerLevel, x: Int, y: Int, z: Int): RailShape? {
-        probePos.set(x, y, z)
-        val state = nmsLevel.getBlockState(probePos)
-        val block = state.block
-        if (block is BaseRailBlock) {
-            return state.getValue(block.shapeProperty)
+    private fun unlinkCart(cartId: UUID): Boolean {
+        var removed = linkedCarts.remove(cartId) != null
+        val iterator = linkedCarts.entries.iterator()
+        while (iterator.hasNext()) {
+            if (iterator.next().value == cartId) {
+                iterator.remove()
+                removed = true
+            }
         }
-        return null
+        return removed
+    }
+
+    @EventHandler
+    fun onVehicleDestroy(event: VehicleDestroyEvent) {
+        if (event.vehicle is Minecart && linkedCarts.isNotEmpty()) {
+            unlinkCart(event.vehicle.uniqueId)
+        }
+    }
+
+    @EventHandler
+    fun onEntityRemove(event: EntityRemoveFromWorldEvent) {
+        if (event.entity is Minecart && linkedCarts.isNotEmpty()) {
+            unlinkCart(event.entity.uniqueId)
+        }
+    }
+
+    @EventHandler
+    fun onPlayerQuit(event: PlayerQuitEvent) {
+        pendingLinks.remove(event.player.uniqueId)
     }
 }

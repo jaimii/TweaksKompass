@@ -1,5 +1,6 @@
 package project.kompass.tweakskompass.listener
 
+import org.bukkit.Bukkit
 import org.bukkit.Material
 import org.bukkit.NamespacedKey
 import org.bukkit.Particle
@@ -28,31 +29,40 @@ class FallingSnowListener(private val plugin: TweaksKompass) : Listener {
 
     // Primitive bit-packed coordinate cache to debounce BlockPhysicsEvent with 0 heap allocation
     private val checkedPositions = HashSet<Long>()
-    private var lastTick = -1L
+    private var lastTick = -1
 
-    private fun isPhysicsEnabled(): Boolean {
-        return plugin.config.getBoolean("snow-physics.enabled", true) &&
-                plugin.config.getBoolean("snow-physics.falling-snow-layers", true)
+    private var isEnabled = true
+    private var fallingSnowLayers = true
+    private var snowballLayers = true
+    private var convertToSnowBlock = true
+
+    init {
+        reloadConfig()
+    }
+
+    fun reloadConfig() {
+        val cfg = plugin.config
+        isEnabled = cfg.getBoolean("snow-physics.enabled", true)
+        fallingSnowLayers = cfg.getBoolean("snow-physics.falling-snow-layers", true)
+        snowballLayers = cfg.getBoolean("snow-physics.snowball-layers", true)
+        convertToSnowBlock = cfg.getBoolean("snow-physics.convert-to-snow-block", true)
     }
 
     private fun packCoords(x: Int, y: Int, z: Int): Long {
-        return ((x.toLong() and 0x3FFFFFF) shl 38) or ((z.toLong() and 0x3FFFFFF) shl 12) or (y.toLong() and 0xFFF)
+        return ((x.toLong() and 0x3FFFFFFL) shl 38) or
+                ((z.toLong() and 0x3FFFFFFL) shl 12) or
+                (y.toLong() and 0xFFFL)
     }
 
     // 1. Detect unsupported snow layers and launch falling block entities
     @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
     fun onBlockPhysics(event: BlockPhysicsEvent) {
-        if (!isPhysicsEnabled()) return
+        if (!isEnabled || !fallingSnowLayers) return
 
         val block = event.block
-
-        // CRITICAL TPS GUARD: If the block is solid and not snow, it didn't break,
-        // so the block above cannot be losing its support. Bypasses 99.5% of physics checks!
         if (!block.isEmpty && block.type != Material.SNOW) return
 
-        val world = block.world
-        val currentTick = world.fullTime
-
+        val currentTick = Bukkit.getCurrentTick()
         if (currentTick != lastTick) {
             lastTick = currentTick
             checkedPositions.clear()
@@ -66,7 +76,7 @@ class FallingSnowListener(private val plugin: TweaksKompass) : Listener {
 
     @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
     fun onPistonExtend(event: BlockPistonExtendEvent) {
-        if (!isPhysicsEnabled()) return
+        if (!isEnabled || !fallingSnowLayers) return
         for (block in event.blocks) {
             checkAndFall(block)
             checkAndFall(block.getRelative(BlockFace.UP))
@@ -75,7 +85,7 @@ class FallingSnowListener(private val plugin: TweaksKompass) : Listener {
 
     @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
     fun onPistonRetract(event: BlockPistonRetractEvent) {
-        if (!isPhysicsEnabled()) return
+        if (!isEnabled || !fallingSnowLayers) return
         for (block in event.blocks) {
             checkAndFall(block)
             checkAndFall(block.getRelative(BlockFace.UP))
@@ -91,7 +101,6 @@ class FallingSnowListener(private val plugin: TweaksKompass) : Listener {
         val below = block.getRelative(BlockFace.DOWN)
         val canSupport = below.type.isSolid && !below.isPassable && below.type != Material.AIR
 
-        // Only clone blockData and mutate world if the block is truly unsupported
         if (!canSupport) {
             val data = block.blockData
             block.setType(Material.AIR, false)
@@ -114,7 +123,6 @@ class FallingSnowListener(private val plugin: TweaksKompass) : Listener {
         val targetBlock = event.block
         val fallingSnow = fallingBlock.blockData as? Snow ?: return
 
-        // If landing on an existing snow layer, combine them!
         if (targetBlock.type == Material.SNOW) {
             event.isCancelled = true
             fallingBlock.dropItem = false
@@ -122,12 +130,10 @@ class FallingSnowListener(private val plugin: TweaksKompass) : Listener {
 
             val targetSnow = targetBlock.blockData as? Snow ?: return
             val combined = targetSnow.layers + fallingSnow.layers
-            val capped = minOf(combined, 8)
 
-            targetSnow.layers = capped
+            targetSnow.layers = minOf(combined, 8)
             targetBlock.blockData = targetSnow
 
-            // Overflow to the block above
             if (combined > 8) {
                 val above = targetBlock.getRelative(BlockFace.UP)
                 if (above.type.isAir) {
@@ -153,20 +159,17 @@ class FallingSnowListener(private val plugin: TweaksKompass) : Listener {
     // 3. Snowball impact places or increments snow layers
     @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
     fun onSnowballHit(event: ProjectileHitEvent) {
-        val snowball = event.entity as? Snowball ?: return
-        if (!plugin.config.getBoolean("snow-physics.enabled", true)) return
-        if (!plugin.config.getBoolean("snow-physics.snowball-layers", true)) return
+        if (!isEnabled || !snowballLayers) return
+        if (event.entity !is Snowball) return
 
         val hitBlock = event.hitBlock ?: return
         val hitFace = event.hitBlockFace ?: BlockFace.UP
 
-        // Directly hit a snow layer
         if (hitBlock.type == Material.SNOW) {
             incrementSnowLayer(hitBlock)
             return
         }
 
-        // Hit the top of a solid surface
         if (hitFace == BlockFace.UP && hitBlock.type.isSolid && !hitBlock.isPassable) {
             val above = hitBlock.getRelative(BlockFace.UP)
             if (above.type == Material.SNOW) {
@@ -189,21 +192,19 @@ class FallingSnowListener(private val plugin: TweaksKompass) : Listener {
             data.layers += 1
             block.blockData = data
             playSnowPlaceEffect(block)
+        } else if (convertToSnowBlock) {
+            block.type = Material.SNOW_BLOCK
+            playSnowPlaceEffect(block)
         } else {
-            if (plugin.config.getBoolean("snow-physics.convert-to-snow-block", true)) {
-                block.type = Material.SNOW_BLOCK
-                playSnowPlaceEffect(block)
-            } else {
-                val above = block.getRelative(BlockFace.UP)
-                if (above.type.isAir) {
-                    above.type = Material.SNOW
-                    val aboveData = above.blockData as? Snow
-                    if (aboveData != null) {
-                        aboveData.layers = 1
-                        above.blockData = aboveData
-                    }
-                    playSnowPlaceEffect(above)
+            val above = block.getRelative(BlockFace.UP)
+            if (above.type.isAir) {
+                above.type = Material.SNOW
+                val aboveData = above.blockData as? Snow
+                if (aboveData != null) {
+                    aboveData.layers = 1
+                    above.blockData = aboveData
                 }
+                playSnowPlaceEffect(above)
             }
         }
     }

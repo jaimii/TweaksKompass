@@ -84,6 +84,13 @@ arrow-settings:
   skeleton-passthrough: true # Arrows shot by skeletons pass through fellow skeletons (including Strays & Bogged)
   illager-passthrough: true # Arrows shot by pillagers & illusioners pass through all fellow raiders & witches
 
+  # Allows applying Looting I-III onto Bows (and optionally Crossbows) in an Anvil
+  # and applies true Looting drops on projectile kills (even when off-handed or slot-swapped)
+  bow-looting:
+    enabled: true
+    allow-anvil-enchanting: true
+    include-crossbows: true
+
   # Speed multipliers applied to arrows shot by specific entity types.
   multipliers:
     GLOBAL: 1.0 # Multiplier applied on top of entity-specific values below
@@ -95,7 +102,6 @@ arrow-settings:
     PILLAGER: 2.0
     PIGLIN: 2.0
     ILLUSIONER: 2.5
-
 # =========================================================================
 # 4. BETTER BOATS
 # =========================================================================
@@ -748,18 +754,18 @@ magical-campfire:
       message: "<aqua>The soul flame restores your energy.</aqua>"
 
 # =========================================================================
-# 23. MINECART SPEED & CORNER FIX
+# 23. MINECART SPEED & CHAIN LINKING
 # =========================================================================
 minecart-settings:
   enabled: true
   # Maximum minecart speed handled plugin-side (Vanilla default is 0.4 blocks/tick ~ 8 m/s).
   # 1.0 is ~20 m/s (2.5x faster), 2.5 is ~50 m/s (6.25x faster).
   max-speed: 2.5
-  # Corner & slope safety: smoothly regulates speed on 90-degree turns and slopes to prevent clipping or reversing
-  corner-fix:
+  # Right-click two minecarts with a Chain to link them into a train (Sneak + empty hand to unlink)
+  chain-linking:
     enabled: true
-    # Speed cap applied specifically on curved rails and slopes
-    corner-speed: 0.4
+    link-distance: 3.5
+    pull-strength: 0.15
 
 # =========================================================================
 # 24. PAINTING TWEAKS

@@ -2,6 +2,7 @@ package project.kompass.tweakskompass.listener
 
 import com.google.common.cache.Cache
 import com.google.common.cache.CacheBuilder
+import org.bukkit.Bukkit
 import org.bukkit.Material
 import org.bukkit.enchantments.Enchantment
 import org.bukkit.entity.Player
@@ -29,48 +30,58 @@ class ArmorDurabilityListener(private val plugin: TweaksKompass) : Listener {
         }
     }
 
-    // Modern java.time.Duration replaces deprecated TimeUnit call
-    private val thornsTriggeredTicks: Cache<UUID, Long> = CacheBuilder.newBuilder()
+    private val thornsTriggeredTicks: Cache<UUID, Int> = CacheBuilder.newBuilder()
         .expireAfterWrite(Duration.ofSeconds(5))
         .build()
 
+    private var isEnabled = true
+    private var multiplier = 0.5
+    private var flatModifier = 0
+
+    init {
+        reloadConfig()
+    }
+
+    fun reloadConfig() {
+        val cfg = plugin.config
+        isEnabled = cfg.getBoolean("custom-armor-durability.enabled", true)
+        multiplier = cfg.getDouble(
+            "custom-armor-durability.multiplier",
+            cfg.getDouble("armor-durability-multiplier", 0.5)
+        )
+        flatModifier = cfg.getInt(
+            "custom-armor-durability.flat-modifier",
+            cfg.getInt("armor-durability-flat-modifier", 0)
+        )
+    }
+
     @EventHandler
     fun onThornsDamage(event: EntityDamageByEntityEvent) {
+        if (!isEnabled) return
         if (event.cause == EntityDamageEvent.DamageCause.THORNS) {
             val player = event.damager as? Player ?: return
-            thornsTriggeredTicks.put(player.uniqueId, player.world.fullTime)
+            thornsTriggeredTicks.put(player.uniqueId, Bukkit.getCurrentTick())
         }
     }
 
     @EventHandler
     fun onPlayerItemDamage(event: PlayerItemDamageEvent) {
-        if (!plugin.config.getBoolean("custom-armor-durability.enabled", true)) return
+        if (!isEnabled) return
 
         val item = event.item
         if (!ARMOR_MATERIALS.contains(item.type)) return
 
         val player = event.player
-        var damage = event.damage
-
         val lastThornsTick = thornsTriggeredTicks.getIfPresent(player.uniqueId)
         val isThornsDamage = lastThornsTick != null &&
-                lastThornsTick == player.world.fullTime &&
+                lastThornsTick == Bukkit.getCurrentTick() &&
                 item.containsEnchantment(Enchantment.THORNS)
 
-        if (isThornsDamage) {
-            damage = (damage / 2).coerceAtLeast(1)
+        val damage = event.damage
+        event.damage = if (isThornsDamage) {
+            (damage / 2).coerceAtLeast(1)
         } else {
-            val multiplier = plugin.config.getDouble(
-                "custom-armor-durability.multiplier",
-                plugin.config.getDouble("armor-durability-multiplier", 0.2)
-            )
-            val flatModifier = plugin.config.getInt(
-                "custom-armor-durability.flat-modifier",
-                plugin.config.getInt("armor-durability-flat-modifier", 0)
-            )
-            damage = (damage * multiplier + flatModifier).toInt().coerceAtLeast(0)
+            (damage * multiplier + flatModifier).toInt().coerceAtLeast(0)
         }
-
-        event.damage = damage
     }
 }

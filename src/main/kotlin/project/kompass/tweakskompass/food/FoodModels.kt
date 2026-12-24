@@ -4,7 +4,6 @@ import io.papermc.paper.datacomponent.item.Consumable
 import org.bukkit.Material
 import org.bukkit.inventory.meta.components.FoodComponent
 import org.bukkit.potion.PotionEffect
-import org.bukkit.potion.PotionEffectType
 
 enum class FoodCooldownType {
     DISABLE, GLOBAL, PERSONAL

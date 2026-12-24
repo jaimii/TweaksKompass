@@ -28,30 +28,43 @@ import java.util.concurrent.ConcurrentHashMap
 class TweaksKompass : JavaPlugin() {
 
     // Reloadable Listeners & Handlers
+    private var customFoodListener: CustomFoodListener? = null
     private var speedLimiter: ElytraSpeedLimiterListener? = null
     private var speedometer: ElytraSpeedometerListener? = null
     private var boostJumpHandler: ElytraBoostJumpListener? = null
     private var bombingHandler: ElytraBombingListener? = null
+    private var bowLootingListener: BowLootingListener? = null
+    private var anvilNoTooExpensiveListener: AnvilNoTooExpensiveListener? = null
+    private var tridentAttributeListener: TridentAttributeListener? = null
+    private var tridentChannelingListener: TridentChannelingListener? = null
+    private var tridentHandlingListener: TridentHandlingListener? = null
+    private var rangedLootingListener: RangedLootingListener? = null
+    private var tridentAnvilListener: TridentAnvilListener? = null
+    private var armorDurabilityListener: ArmorDurabilityListener? = null
+    private var bundleCapacityListener: BundleCapacityListener? = null
+    private var alwaysEatListener: AlwaysEatListener? = null
+    private var ladderListener: LadderListener? = null
+    private var boatListener: BoatListener? = null
+    private var frostWalkerListener: FrostWalkerListener? = null
+    private var fallingSnowListener: FallingSnowListener? = null
+    private var villagerRestockListener: VillagerRestockListener? = null
+    private var entityTweaksListener: EntityTweaksListener? = null
+    private var trimListener: ArmorTrimListener? = null
     private var sieveListener: ChainmailSieveListener? = null
+    private var petTweaksListener: PetTweaksListener? = null
+    private var copperArmorListener: CopperArmorListener? = null
     private var leafDecayListener: FastLeafDecayListener? = null
     private var voidTeleportListener: VoidTeleportListener? = null
+    private var paintingTweaksListener: PaintingTweaksListener? = null
+    private var lootingShearsListener: LootingShearsListener? = null
+    private var toolBlockTweaksListener: ToolBlockTweaksListener? = null
+    private var silkTouchSignListener: SilkTouchSignListener? = null
+    private var surfaceSpawnListener: SurfaceSpawnListener? = null
     private var minecartSpeedListener: MinecartSpeedListener? = null
     private var upwardKnockbackListener: UpwardKnockbackListener? = null
     private var threatTableListener: ThreatTableListener? = null
     private var shulkerRespawnListener: ShulkerRespawnListener? = null
     private var endPhantomManager: EndPhantomManager? = null
-    private var petTweaksListener: PetTweaksListener? = null
-    private var entityTweaksListener: EntityTweaksListener? = null
-    private var trimListener: ArmorTrimListener? = null
-    private var tridentAttributeListener: TridentAttributeListener? = null
-    private var tridentChannelingListener: TridentChannelingListener? = null
-    private var tridentHandlingListener: TridentHandlingListener? = null
-    private var villagerRestockListener: VillagerRestockListener? = null
-    private var ladderListener: LadderListener? = null
-    private var boatListener: BoatListener? = null
-    private var frostWalkerListener: FrostWalkerListener? = null
-    private var surfaceSpawnListener: SurfaceSpawnListener? = null
-    private var silkTouchSignListener: SilkTouchSignListener? = null
     private var richTextSignBookListener: RichTextSignBookListener? = null
 
     // Managers
@@ -106,7 +119,7 @@ class TweaksKompass : JavaPlugin() {
         // 2. Custom Food System
         if (config.getBoolean("custom-foods.enabled", true)) {
             customFoodManager = CustomFoodManager(this)
-            pm.registerEvents(CustomFoodListener(this, customFoodManager), this)
+            customFoodListener = CustomFoodListener(this, customFoodManager).also { pm.registerEvents(it, this) }
         }
 
         // 3. Elytra Mechanics
@@ -117,17 +130,18 @@ class TweaksKompass : JavaPlugin() {
             bombingHandler = ElytraBombingListener(this).also { pm.registerEvents(it, this) }
         }
 
-        // 4. Arrow System
+        // 4. Arrow System & Bow Looting
         if (config.getBoolean("arrow-settings.enabled", true)) {
             arrowTrackingManager = ArrowTrackingManager(this).apply { start() }
             ArrowPacketListener.register(this)
             pm.registerEvents(ArrowSpeedListener(this), this)
+            bowLootingListener = BowLootingListener(this).also { pm.registerEvents(it, this) }
         }
 
         // 5. Anvil Overhaul
         if (config.getBoolean("anvil-settings.enabled", true)) {
             AnvilPacketListener.register()
-            pm.registerEvents(AnvilNoTooExpensiveListener(this), this)
+            anvilNoTooExpensiveListener = AnvilNoTooExpensiveListener(this).also { pm.registerEvents(it, this) }
         }
 
         // 6. Lead Any Mob
@@ -148,8 +162,8 @@ class TweaksKompass : JavaPlugin() {
             tridentChannelingListener = TridentChannelingListener(this).also { pm.registerEvents(it, this) }
             pm.registerEvents(TridentDamageListener(this), this)
             tridentHandlingListener = TridentHandlingListener(this).also { pm.registerEvents(it, this) }
-            pm.registerEvents(RangedLootingListener(), this)
-            pm.registerEvents(TridentAnvilListener(), this)
+            rangedLootingListener = RangedLootingListener(this).also { pm.registerEvents(it, this) }
+            tridentAnvilListener = TridentAnvilListener(this).also { pm.registerEvents(it, this) }
         }
 
         // 8. Spear Combat
@@ -159,7 +173,7 @@ class TweaksKompass : JavaPlugin() {
 
         // 9. Armor Durability
         if (config.getBoolean("custom-armor-durability.enabled", true)) {
-            pm.registerEvents(ArmorDurabilityListener(this), this)
+            armorDurabilityListener = ArmorDurabilityListener(this).also { pm.registerEvents(it, this) }
         }
 
         // 10. Storage, Stacks & Always-Eat
@@ -167,11 +181,10 @@ class TweaksKompass : JavaPlugin() {
             pm.registerEvents(PotionSoupStackListener(this), this)
         }
         if (config.getBoolean("food-and-storage.bundle-capacity.enabled", true)) {
-            pm.registerEvents(BundleCapacityListener(this), this)
+            bundleCapacityListener = BundleCapacityListener(this).also { pm.registerEvents(it, this) }
         }
         if (config.getBoolean("food-and-storage.always-eat.enabled", true)) {
-            val alwaysEat = AlwaysEatListener(this).apply { registerPacketListener() }
-            pm.registerEvents(alwaysEat, this)
+            alwaysEatListener = AlwaysEatListener(this).apply { registerPacketListener() }.also { pm.registerEvents(it, this) }
         }
 
         // 11. Gameplay Enhancements
@@ -195,7 +208,7 @@ class TweaksKompass : JavaPlugin() {
             logger.info("[FrostWalker] Bedrock airborne Frost Walker active.")
         }
         if (config.getBoolean("snow-physics.enabled", true)) {
-            pm.registerEvents(FallingSnowListener(this), this)
+            fallingSnowListener = FallingSnowListener(this).also { pm.registerEvents(it, this) }
         }
         if (config.getBoolean("villager-restock.enabled", true)) {
             villagerRestockListener = VillagerRestockListener(this).also { pm.registerEvents(it, this) }
@@ -240,10 +253,10 @@ class TweaksKompass : JavaPlugin() {
 
         // 16. Copper Armor Hazards
         if (config.getBoolean("copper-armor.enabled", true)) {
-            val copperArmorListener = CopperArmorListener()
-            pm.registerEvents(copperArmorListener, this)
-            copperArmorListener.startArmorCheckTask(this)
-            copperArmorListener.startParticleTask(this)
+            copperArmorListener = CopperArmorListener(this).also {
+                pm.registerEvents(it, this)
+                it.startTasks()
+            }
         }
 
         // 17. Magical Campfire
@@ -282,17 +295,17 @@ class TweaksKompass : JavaPlugin() {
 
         // 23. Painting Tweaks
         if (config.getBoolean("painting-tweaks.enabled", true)) {
-            pm.registerEvents(PaintingTweaksListener(), this)
+            paintingTweaksListener = PaintingTweaksListener(this).also { pm.registerEvents(it, this) }
         }
 
         // 24. Shears Looting
         if (config.getBoolean("shears-looting.enabled", true)) {
-            pm.registerEvents(LootingShearsListener(), this)
+            lootingShearsListener = LootingShearsListener(this).also { pm.registerEvents(it, this) }
         }
 
         // 25. Tool, Mining & Silk Touch Sign Tweaks
         if (config.getBoolean("tool-block-tweaks.enabled", true)) {
-            pm.registerEvents(ToolBlockTweaksListener(this), this)
+            toolBlockTweaksListener = ToolBlockTweaksListener(this).also { pm.registerEvents(it, this) }
             silkTouchSignListener = SilkTouchSignListener(this).also { pm.registerEvents(it, this) }
         }
 
@@ -300,7 +313,7 @@ class TweaksKompass : JavaPlugin() {
         surfaceSpawnManager = SurfaceSpawnManager(this)
         surfaceSpawnListener = SurfaceSpawnListener(this, surfaceSpawnManager).also { pm.registerEvents(it, this) }
 
-        // 27. Minecart Speed & Corner Fix (Plugin-Side)
+        // 27. Minecart Speed & Chain Linking
         if (config.getBoolean("minecart-settings.enabled", true)) {
             minecartSpeedListener = MinecartSpeedListener(this).also {
                 pm.registerEvents(it, this)
@@ -342,6 +355,8 @@ class TweaksKompass : JavaPlugin() {
     override fun onDisable() {
         FrostWalkerUtil.cleanup()
         tridentAttributeListener?.cleanupAllPlayers()
+        copperArmorListener?.stopTasks()
+        minecartSpeedListener?.cleanup()
         if (::arrowTrackingManager.isInitialized) {
             arrowTrackingManager.stop()
         }
@@ -404,30 +419,43 @@ class TweaksKompass : JavaPlugin() {
                 }
                 reloadConfig()
                 if (::customFoodManager.isInitialized) customFoodManager.reload()
+                customFoodListener?.reloadConfig()
                 loadCachedArrowMultipliers()
                 speedLimiter?.updateValues()
                 speedometer?.updateValues()
                 boostJumpHandler?.updateValues()
                 bombingHandler?.updateValues()
+                bowLootingListener?.reloadConfig()
+                anvilNoTooExpensiveListener?.reloadConfig()
+                tridentAttributeListener?.reloadConfig()
+                tridentChannelingListener?.reloadConfig()
+                tridentHandlingListener?.reloadConfig()
+                rangedLootingListener?.reloadConfig()
+                tridentAnvilListener?.reloadConfig()
+                armorDurabilityListener?.reloadConfig()
+                bundleCapacityListener?.reloadConfig()
+                alwaysEatListener?.reloadConfig()
+                ladderListener?.reloadConfig()
+                boatListener?.reloadConfig()
+                frostWalkerListener?.reloadConfig()
+                fallingSnowListener?.reloadConfig()
+                villagerRestockListener?.reloadConfig()
+                entityTweaksListener?.reloadConfig()
+                trimListener?.reloadConfig()
                 sieveListener?.reloadConfig()
+                petTweaksListener?.reloadConfig()
+                copperArmorListener?.reloadConfig()
                 leafDecayListener?.reloadConfig()
                 voidTeleportListener?.reloadConfig()
+                paintingTweaksListener?.reloadConfig()
+                lootingShearsListener?.reloadConfig()
+                toolBlockTweaksListener?.reloadConfig()
+                silkTouchSignListener?.reloadConfig()
+                surfaceSpawnListener?.reloadConfig()
                 minecartSpeedListener?.reloadConfig()
                 upwardKnockbackListener?.reloadConfig()
                 threatTableListener?.reloadConfig()
                 shulkerRespawnListener?.reloadConfig()
-                petTweaksListener?.reloadConfig()
-                entityTweaksListener?.reloadConfig()
-                trimListener?.reloadConfig()
-                tridentAttributeListener?.reloadConfig()
-                tridentChannelingListener?.reloadConfig()
-                tridentHandlingListener?.reloadConfig()
-                villagerRestockListener?.reloadConfig()
-                ladderListener?.reloadConfig()
-                boatListener?.reloadConfig()
-                frostWalkerListener?.reloadConfig()
-                surfaceSpawnListener?.reloadConfig()
-                silkTouchSignListener?.reloadConfig()
                 richTextSignBookListener?.reloadConfig()
                 endPhantomManager?.let {
                     it.reloadConfig()
