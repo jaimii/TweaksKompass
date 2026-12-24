@@ -1,8 +1,12 @@
 package project.kompass.tweakskompass.listener
 
+import io.papermc.paper.registry.RegistryAccess
+import io.papermc.paper.registry.RegistryKey
+import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.minimessage.MiniMessage
 import org.bukkit.Bukkit
 import org.bukkit.Location
+import org.bukkit.NamespacedKey
 import org.bukkit.Sound
 import org.bukkit.World
 import org.bukkit.entity.Player
@@ -26,7 +30,6 @@ class VoidTeleportListener(private val plugin: TweaksKompass) : Listener {
     private val teleportCooldown = ConcurrentHashMap<UUID, Long>()
     private val fallImmuneEntities = ConcurrentHashMap<UUID, Long>()
 
-    // Pre-cached config values
     private var isEnabled = true
     private var voidThresholdY = 0.0
     private var fallHeight = 512.0
@@ -35,8 +38,8 @@ class VoidTeleportListener(private val plugin: TweaksKompass) : Listener {
     private var teleportVehicle = true
     private var resetFallDistance = true
     private var slowFallingSeconds = 5
-    private var soundName = "item.chorus_fruit.teleport"
-    private var messageTemplate = "<gradient:#4facfe:#00f2fe>You plunge through the cosmic void, falling into the Overworld skies!</gradient>"
+    private var resolvedSound: Sound? = Sound.ITEM_CHORUS_FRUIT_TELEPORT
+    private var cachedMessage: Component? = null
 
     init {
         reloadConfig()
@@ -52,11 +55,21 @@ class VoidTeleportListener(private val plugin: TweaksKompass) : Listener {
         teleportVehicle = cfg.getBoolean("void-teleport.teleport-vehicle", true)
         resetFallDistance = cfg.getBoolean("void-teleport.reset-fall-distance", true)
         slowFallingSeconds = cfg.getInt("void-teleport.slow-falling-seconds", 5)
-        soundName = cfg.getString("void-teleport.sound", "item.chorus_fruit.teleport") ?: "item.chorus_fruit.teleport"
-        messageTemplate = cfg.getString(
+
+        val rawSound = cfg.getString("void-teleport.sound", "item.chorus_fruit.teleport")?.trim().orEmpty()
+        resolvedSound = if (rawSound.isEmpty()) {
+            null
+        } else {
+            val key = NamespacedKey.fromString(rawSound.lowercase()) ?: NamespacedKey.minecraft(rawSound.lowercase())
+            RegistryAccess.registryAccess().getRegistry(RegistryKey.SOUND_EVENT).get(key)
+                ?: Sound.ITEM_CHORUS_FRUIT_TELEPORT
+        }
+
+        val rawMessage = cfg.getString(
             "void-teleport.message",
             "<gradient:#4facfe:#00f2fe>You plunge through the cosmic void, falling into the Overworld skies!</gradient>"
-        ) ?: ""
+        ).orEmpty()
+        cachedMessage = if (rawMessage.isEmpty()) null else miniMessage.deserialize(rawMessage)
     }
 
     @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
@@ -89,13 +102,11 @@ class VoidTeleportListener(private val plugin: TweaksKompass) : Listener {
         if (event.cause != EntityDamageEvent.DamageCause.FALL) return
 
         val entity = event.entity
-        val expireTime = fallImmuneEntities[entity.uniqueId] ?: return
+        val expireTime = fallImmuneEntities.remove(entity.uniqueId) ?: return
 
         if (System.currentTimeMillis() <= expireTime) {
             event.isCancelled = true
         }
-
-        fallImmuneEntities.remove(entity.uniqueId)
     }
 
     private fun handleVoidFall(player: Player) {
@@ -162,16 +173,12 @@ class VoidTeleportListener(private val plugin: TweaksKompass) : Listener {
                     )
                 }
 
-                if (soundName.isNotEmpty()) {
-                    try {
-                        player.playSound(finalDest, soundName, 1.0f, 1.0f)
-                    } catch (ignored: Throwable) {
-                        player.playSound(finalDest, Sound.ITEM_CHORUS_FRUIT_TELEPORT, 1.0f, 1.0f)
-                    }
+                resolvedSound?.let { sound ->
+                    player.playSound(finalDest, sound, 1.0f, 1.0f)
                 }
 
-                if (messageTemplate.isNotEmpty()) {
-                    player.sendMessage(miniMessage.deserialize(messageTemplate))
+                cachedMessage?.let { msg ->
+                    player.sendMessage(msg)
                 }
 
                 Bukkit.getPluginManager().callEvent(AfterVoidTeleportEvent(player, originLoc, finalDest))

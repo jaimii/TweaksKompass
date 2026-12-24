@@ -1,73 +1,41 @@
 package project.kompass.tweakskompass.listener
 
-import project.kompass.tweakskompass.util.TridentUtil
 import org.bukkit.enchantments.Enchantment
-import org.bukkit.entity.*
+import org.bukkit.entity.Mob
+import org.bukkit.entity.Player
+import org.bukkit.entity.Trident
 import org.bukkit.event.EventHandler
+import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
 import org.bukkit.event.entity.EntityDamageByEntityEvent
 import org.bukkit.event.entity.EntityDeathEvent
-import org.bukkit.event.entity.EntityShootBowEvent
-import org.bukkit.loot.LootContext
-import org.bukkit.persistence.PersistentDataType
-import java.util.Random
+import project.kompass.tweakskompass.TweaksKompass
+import project.kompass.tweakskompass.util.TridentUtil
 
-class RangedLootingListener : Listener {
+class RangedLootingListener(private val plugin: TweaksKompass) : Listener {
 
-    private val random = Random()
+    private var isEnabled = true
 
-    @EventHandler
-    fun onBowShoot(event: EntityShootBowEvent) {
-        if (event.entity !is Player) return
-
-        val bow = event.bow ?: return
-        val level = bow.getEnchantmentLevel(Enchantment.LOOTING)
-        if (level > 0) {
-            val projectile = event.projectile
-            projectile.persistentDataContainer.set(
-                TridentUtil.LOOTING_KEY,
-                PersistentDataType.INTEGER,
-                level
-            )
-        }
+    init {
+        reloadConfig()
     }
 
-    @EventHandler
+    fun reloadConfig() {
+        isEnabled = plugin.config.getBoolean("trident-settings.enabled", true)
+    }
+
+    @EventHandler(priority = EventPriority.NORMAL)
     fun onEntityDeath(event: EntityDeathEvent) {
+        if (!isEnabled) return
+
         val mob = event.entity as? Mob ?: return
         val damageEvent = mob.lastDamageCause as? EntityDamageByEntityEvent ?: return
-        val damager = damageEvent.damager
+        val trident = damageEvent.damager as? Trident ?: return
 
-        var level = 0
-        var shooter: Player? = null
+        val level = trident.itemStack.getEnchantmentLevel(Enchantment.LOOTING)
+        if (level <= 0) return
 
-        if (damager is Trident) {
-            level = damager.itemStack.getEnchantmentLevel(Enchantment.LOOTING)
-            shooter = damager.shooter as? Player
-        } else if (damager is Projectile) {
-            level = damager.persistentDataContainer.getOrDefault(
-                TridentUtil.LOOTING_KEY,
-                PersistentDataType.INTEGER,
-                0
-            )
-            shooter = damager.shooter as? Player
-        }
-
-        if (level > 0 && shooter != null) {
-            val lootTable = mob.lootTable
-            if (lootTable != null) {
-                event.drops.clear()
-                event.drops.addAll(
-                    lootTable.populateLoot(
-                        random,
-                        LootContext.Builder(mob.location)
-                            .lootedEntity(mob)
-                            .killer(shooter)
-                            .luck(level.toFloat())
-                            .build()
-                    )
-                )
-            }
-        }
+        val shooter = trident.shooter as? Player ?: return
+        TridentUtil.applyProjectileLooting(event, mob, shooter, level)
     }
 }

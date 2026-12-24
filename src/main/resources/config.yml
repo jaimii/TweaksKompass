@@ -84,6 +84,13 @@ arrow-settings:
   skeleton-passthrough: true # Arrows shot by skeletons pass through fellow skeletons (including Strays & Bogged)
   illager-passthrough: true # Arrows shot by pillagers & illusioners pass through all fellow raiders & witches
 
+  # Allows applying Looting I-III onto Bows (and optionally Crossbows) in an Anvil
+  # and applies true Looting drops on projectile kills (even when off-handed or slot-swapped)
+  bow-looting:
+    enabled: true
+    allow-anvil-enchanting: true
+    include-crossbows: true
+
   # Speed multipliers applied to arrows shot by specific entity types.
   multipliers:
     GLOBAL: 1.0 # Multiplier applied on top of entity-specific values below
@@ -95,7 +102,6 @@ arrow-settings:
     PILLAGER: 2.0
     PIGLIN: 2.0
     ILLUSIONER: 2.5
-
 # =========================================================================
 # 4. BETTER BOATS
 # =========================================================================

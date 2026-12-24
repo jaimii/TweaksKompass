@@ -1,8 +1,6 @@
 package project.kompass.tweakskompass.anvil
 
 import net.kyori.adventure.text.Component
-import org.bukkit.Material
-import org.bukkit.enchantments.Enchantment
 import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
@@ -11,35 +9,34 @@ import org.bukkit.event.inventory.InventoryCloseEvent
 import org.bukkit.event.inventory.InventoryType
 import org.bukkit.event.inventory.PrepareAnvilEvent
 import org.bukkit.event.player.PlayerQuitEvent
-import org.bukkit.inventory.ItemStack
 import org.bukkit.inventory.meta.Damageable
-import org.bukkit.inventory.meta.EnchantmentStorageMeta
 import project.kompass.tweakskompass.TweaksKompass
+import project.kompass.tweakskompass.util.AnvilEnchantmentRules
 
 class AnvilNoTooExpensiveListener(private val plugin: TweaksKompass) : Listener {
 
-    private fun getEnchantLevel(item: ItemStack, enchant: Enchantment): Int {
-        return if (item.type == Material.ENCHANTED_BOOK) {
-            val meta = item.itemMeta as? EnchantmentStorageMeta
-            meta?.getStoredEnchantLevel(enchant) ?: 0
-        } else {
-            item.getEnchantmentLevel(enchant)
-        }
+    private var removeLimitEnabled = true
+    private var allowBowLooting = true
+    private var allowCrossbowLooting = true
+
+    init {
+        reloadConfig()
     }
 
-    private fun addEnchant(item: ItemStack, enchant: Enchantment, level: Int) {
-        if (item.type == Material.ENCHANTED_BOOK) {
-            val meta = item.itemMeta as? EnchantmentStorageMeta ?: return
-            meta.addStoredEnchant(enchant, level, true)
-            item.itemMeta = meta
-        } else {
-            item.addUnsafeEnchantment(enchant, level)
-        }
+    fun reloadConfig() {
+        val cfg = plugin.config
+        removeLimitEnabled = cfg.getBoolean("anvil-settings.remove-too-expensive-limit", true)
+        val bowLootingActive = cfg.getBoolean("arrow-settings.enabled", true) &&
+                cfg.getBoolean("arrow-settings.bow-looting.enabled", true) &&
+                cfg.getBoolean("arrow-settings.bow-looting.allow-anvil-enchanting", true)
+        allowBowLooting = bowLootingActive
+        allowCrossbowLooting = bowLootingActive &&
+                cfg.getBoolean("arrow-settings.bow-looting.include-crossbows", true)
     }
 
     @EventHandler(priority = EventPriority.HIGH)
     fun onAnvilPrepare(event: PrepareAnvilEvent) {
-        if (!plugin.config.getBoolean("anvil-settings.remove-too-expensive-limit", true)) return
+        if (!removeLimitEnabled) return
 
         val player = event.view.player as? Player ?: return
         val view = event.view
@@ -55,41 +52,37 @@ class AnvilNoTooExpensiveListener(private val plugin: TweaksKompass) : Listener 
         if (input.type.isAir) return
         val combineWith = event.inventory.getItem(1)
 
-        val rename = event.view.renameText
+        val rename = view.renameText
         val hasRename = !rename.isNullOrEmpty()
 
         val result = input.clone()
         var cost = 40.0f
         var applied = 0
 
-        // Handle Enchantment Merging & Material Repairs
         if (combineWith != null && !combineWith.type.isAir) {
-            val meta = combineWith.itemMeta
-            val incomingEnchants = if (meta is EnchantmentStorageMeta) {
-                meta.storedEnchants
-            } else {
-                meta?.enchants ?: emptyMap()
-            }
+            val incomingEnchants = AnvilEnchantmentRules.extractIncomingEnchants(combineWith)
 
             for ((enchant, level) in incomingEnchants) {
-                if (!enchant.canEnchantItem(result) && result.type != Material.ENCHANTED_BOOK) continue
-                if (result.enchantments.keys.any { it.conflictsWith(enchant) && it != enchant }) continue
+                if (!AnvilEnchantmentRules.canApplyEnchantment(result, enchant, allowBowLooting, allowCrossbowLooting)) {
+                    continue
+                }
 
-                val curLvl = getEnchantLevel(result, enchant)
-                var nextLvl = if (curLvl == level) curLvl + 1 else maxOf(curLvl, level)
-                nextLvl = minOf(nextLvl, enchant.maxLevel)
+                val curLvl = AnvilEnchantmentRules.getEnchantLevel(result, enchant)
+                val nextLvl = minOf(
+                    if (curLvl == level) curLvl + 1 else maxOf(curLvl, level),
+                    enchant.maxLevel
+                )
 
                 if (nextLvl > curLvl) {
-                    addEnchant(result, enchant, nextLvl)
+                    AnvilEnchantmentRules.addEnchant(result, enchant, nextLvl)
                     applied++
                     cost += nextLvl * 1.5f
                 }
             }
 
-            // Material durability repair
-            if (applied == 0 && combineWith.type == input.type && result.itemMeta is Damageable) {
-                val damageMeta = result.itemMeta as Damageable
-                if (damageMeta.damage > 0) {
+            if (applied == 0 && combineWith.type == input.type) {
+                val damageMeta = result.itemMeta as? Damageable
+                if (damageMeta != null && damageMeta.damage > 0) {
                     damageMeta.damage = maxOf(0, damageMeta.damage - (input.type.maxDurability / 4))
                     result.itemMeta = damageMeta
                     applied++
@@ -98,7 +91,6 @@ class AnvilNoTooExpensiveListener(private val plugin: TweaksKompass) : Listener 
             }
         }
 
-        // Handle Renaming
         if (hasRename) {
             val resultMeta = result.itemMeta
             if (resultMeta != null) {

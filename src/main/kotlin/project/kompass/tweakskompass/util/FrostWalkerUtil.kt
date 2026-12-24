@@ -98,11 +98,9 @@ object FrostWalkerUtil {
                 val block = state.block
 
                 if (block === Blocks.FROSTED_ICE) {
-                    // Reset cracked ice (AGE > 0) back to smooth AGE = 0 without neighbor physics updates
                     if (state.getValue(FrostedIceBlock.AGE) > 0) {
                         nmsLevel.setBlock(checkPos.immutable(), frostedIceState, Block.UPDATE_CLIENTS)
                     }
-                    // Postpone melting in place (O(1), zero duplicate queue entries)
                     val packed = packCoords(targetX, y, targetZ)
                     val delay = rng.nextInt(30, 61)
                     val existing = worldMap[packed]
@@ -127,8 +125,8 @@ object FrostWalkerUtil {
                 abovePos.set(targetX, y + 1, targetZ)
                 if (!nmsLevel.getBlockState(abovePos).isAir) break
 
-                val immutablePos = checkPos.immutable()
-                nmsLevel.setBlockAndUpdate(immutablePos, frostedIceState)
+                // UPDATE_CLIENTS syncs immediately to clients without cascading neighborChanged cracks
+                nmsLevel.setBlock(checkPos.immutable(), frostedIceState, Block.UPDATE_CLIENTS)
 
                 val packed = packCoords(targetX, y, targetZ)
                 val delay = rng.nextInt(30, 61)
@@ -195,12 +193,10 @@ object FrostWalkerUtil {
                 val entry = meltingEntries.removeFirst()
                 val worldMap = trackedPositions[entry.worldUid]
 
-                // Drop entry if already flushed or unloaded
                 if (worldMap == null || worldMap[entry.packedPos] !== entry) {
                     return@repeat
                 }
 
-                // Timer was refreshed by an active player or boat; keep waiting cleanly
                 if (currentTick < entry.nextCrackTick) {
                     meltingEntries.addLast(entry)
                     return@repeat
@@ -234,7 +230,6 @@ object FrostWalkerUtil {
                 val immutablePos = checkPos.immutable()
 
                 if (age < 3) {
-                    // Visual-only update (UPDATE_CLIENTS) prevents neighbor physics churn under boats
                     nmsLevel.setBlock(immutablePos, state.setValue(FrostedIceBlock.AGE, age + 1), Block.UPDATE_CLIENTS)
                     entry.nextCrackTick = currentTick + rng.nextInt(20, 41)
                     meltingEntries.addLast(entry)

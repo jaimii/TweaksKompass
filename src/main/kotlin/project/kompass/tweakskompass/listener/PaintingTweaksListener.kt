@@ -7,12 +7,14 @@ import org.bukkit.Material
 import org.bukkit.Sound
 import org.bukkit.entity.Painting
 import org.bukkit.event.EventHandler
+import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
 import org.bukkit.event.entity.EntityPlaceEvent
 import org.bukkit.event.player.PlayerInteractEntityEvent
+import project.kompass.tweakskompass.TweaksKompass
 import java.util.concurrent.ThreadLocalRandom
 
-class PaintingTweaksListener : Listener {
+class PaintingTweaksListener(private val plugin: TweaksKompass) : Listener {
 
     companion object {
         val ELEMENTAL_2X2: List<Art> = listOf(Art.EARTH, Art.WIND, Art.FIRE, Art.WATER)
@@ -23,8 +25,24 @@ class PaintingTweaksListener : Listener {
         }
     }
 
-    @EventHandler(priority = org.bukkit.event.EventPriority.NORMAL, ignoreCancelled = true)
+    private var isEnabled = true
+    private var elemental2x2Enabled = true
+    private var cycleVariantsEnabled = true
+
+    init {
+        reloadConfig()
+    }
+
+    fun reloadConfig() {
+        val cfg = plugin.config
+        isEnabled = cfg.getBoolean("painting-tweaks.enabled", true)
+        elemental2x2Enabled = cfg.getBoolean("painting-tweaks.elemental-2x2", true)
+        cycleVariantsEnabled = cfg.getBoolean("painting-tweaks.cycle-variants", true)
+    }
+
+    @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
     fun onPaintingPlace(event: EntityPlaceEvent) {
+        if (!isEnabled || !elemental2x2Enabled) return
         val painting = event.entity as? Painting ?: return
 
         if (painting.art.blockWidth == 2 && painting.art.blockHeight == 2) {
@@ -35,8 +53,10 @@ class PaintingTweaksListener : Listener {
         }
     }
 
-    @EventHandler(priority = org.bukkit.event.EventPriority.NORMAL, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
     fun onPaintingCycle(event: PlayerInteractEntityEvent) {
+        if (!isEnabled || !cycleVariantsEnabled) return
+
         val player = event.player
         if (!player.isSneaking) return
 

@@ -6,12 +6,25 @@ import io.papermc.paper.event.player.PrePlayerAttackEntityEvent
 import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.enchantments.Enchantment
-import org.bukkit.entity.*
+import org.bukkit.entity.ExperienceOrb
+import org.bukkit.entity.Item
+import org.bukkit.entity.LightningStrike
+import org.bukkit.entity.LivingEntity
+import org.bukkit.entity.Mob
+import org.bukkit.entity.Player
+import org.bukkit.entity.Trident
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
 import org.bukkit.event.block.BlockIgniteEvent
-import org.bukkit.event.entity.*
+import org.bukkit.event.entity.EntityDamageByEntityEvent
+import org.bukkit.event.entity.EntityDamageEvent
+import org.bukkit.event.entity.EntityDeathEvent
+import org.bukkit.event.entity.EntityPickupItemEvent
+import org.bukkit.event.entity.EntitySpawnEvent
+import org.bukkit.event.entity.ItemDespawnEvent
+import org.bukkit.event.entity.ItemMergeEvent
+import org.bukkit.event.entity.ProjectileHitEvent
 import org.bukkit.event.player.PlayerQuitEvent
 import org.bukkit.persistence.PersistentDataType
 import project.kompass.tweakskompass.TweaksKompass
@@ -27,9 +40,7 @@ class TridentChannelingListener(private val plugin: TweaksKompass) : Listener {
         .expireAfterWrite(Duration.ofMinutes(10))
         .build()
 
-    private val recentChannelingDeaths = HashMap<Location, Long>()
-
-    // Captures whether a player's attack was a full-strength swing (>= 90% cooldown) before vanilla resets it
+    private val recentChannelingDeaths = HashMap<Location, Int>()
     private val strongAttackTicks = ConcurrentHashMap<UUID, Int>()
 
     private var isEnabled = true
@@ -97,7 +108,6 @@ class TridentChannelingListener(private val plugin: TweaksKompass) : Listener {
         val item = player.inventory.itemInMainHand
         if (!item.containsEnchantment(Enchantment.CHANNELING)) return
 
-        // Verify this hit came from a strong attack recorded on this exact tick
         val recordedTick = strongAttackTicks.remove(player.uniqueId) ?: return
         if (recordedTick != Bukkit.getCurrentTick()) return
 
@@ -156,28 +166,17 @@ class TridentChannelingListener(private val plugin: TweaksKompass) : Listener {
     fun onMobDeath(event: EntityDeathEvent) {
         if (!protectMobDrops) return
         val mob = event.entity as? Mob ?: return
-        var killedByChanneling = false
 
-        val damageEvent = mob.lastDamageCause as? EntityDamageByEntityEvent
-        if (damageEvent != null) {
-            val damager = damageEvent.damager
-            if (damager is Trident) {
-                if (damager.itemStack.containsEnchantment(Enchantment.CHANNELING)) {
-                    killedByChanneling = true
-                }
-            } else if (damager is Player) {
-                if (damager.inventory.itemInMainHand.containsEnchantment(Enchantment.CHANNELING)) {
-                    killedByChanneling = true
-                }
-            } else if (damager is LightningStrike) {
-                if (damager.causingPlayer != null) {
-                    killedByChanneling = true
-                }
-            }
+        val damageEvent = mob.lastDamageCause as? EntityDamageByEntityEvent ?: return
+        val killedByChanneling = when (val damager = damageEvent.damager) {
+            is Trident -> damager.itemStack.containsEnchantment(Enchantment.CHANNELING)
+            is Player -> damager.inventory.itemInMainHand.containsEnchantment(Enchantment.CHANNELING)
+            is LightningStrike -> damager.causingPlayer != null
+            else -> false
         }
 
         if (killedByChanneling) {
-            recentChannelingDeaths[mob.location] = mob.world.fullTime
+            recentChannelingDeaths[mob.location] = Bukkit.getCurrentTick()
         }
     }
 
@@ -190,17 +189,15 @@ class TridentChannelingListener(private val plugin: TweaksKompass) : Listener {
 
         val loc = entity.location
         val world = entity.world
-        val currentTick = world.fullTime
+        val currentTick = Bukkit.getCurrentTick()
 
         var isChannelingDrop = false
         val iterator = recentChannelingDeaths.entries.iterator()
 
         while (iterator.hasNext()) {
-            val entry = iterator.next()
-            val deathLoc = entry.key
-            val deathTick = entry.value
+            val (deathLoc, deathTick) = iterator.next()
 
-            if (currentTick - deathTick > 10L) {
+            if (currentTick - deathTick > 10) {
                 iterator.remove()
                 continue
             }
@@ -233,7 +230,8 @@ class TridentChannelingListener(private val plugin: TweaksKompass) : Listener {
         val entity = event.entity
 
         if (protectedEntitiesCache.getIfPresent(entity.uniqueId) != null ||
-            protectedEntitiesCache.getIfPresent(target.uniqueId) != null) {
+            protectedEntitiesCache.getIfPresent(target.uniqueId) != null
+        ) {
             protectedEntitiesCache.put(target.uniqueId, true)
         }
 

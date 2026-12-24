@@ -216,19 +216,16 @@ class EntityTweaksListener(private val plugin: TweaksKompass) : Listener {
             rawDamager
         }
 
-        // A. Faction Friendly Fire (Golems, Skeletons, Raiders/Witches)
         if (isSameMobFaction(attacker, damaged, isPreventFriendlyFireEnabled)) {
             event.isCancelled = true
             return
         }
 
-        // B. Iron Golem -> Zombie Villager Immunity
         if (isGolemIgnoreZombieVillagersEnabled && attacker is IronGolem && damaged is ZombieVillager) {
             event.isCancelled = true
             return
         }
 
-        // C. Skeleton Active Shield Deflection & Axe Guard Break
         if (isSkeletonActiveBlockEnabled && damaged is LivingEntity && SKELETON_SHIELD_TYPES.contains(damaged.type)) {
             val offHand = damaged.equipment?.itemInOffHand
             if (offHand != null && offHand.type == Material.SHIELD) {
@@ -279,19 +276,16 @@ class EntityTweaksListener(private val plugin: TweaksKompass) : Listener {
         val target = event.target ?: return
         val entity = event.entity
 
-        // A. Faction Target Immunity (Golems, Skeletons, Raiders/Witches)
         if (isSameMobFaction(entity, target, isPreventFriendlyFireEnabled)) {
             event.isCancelled = true
             return
         }
 
-        // B. Iron Golems Ignore Zombie Villagers
         if (isGolemIgnoreZombieVillagersEnabled && entity is IronGolem && target is ZombieVillager) {
             event.isCancelled = true
             return
         }
 
-        // C. Axolotls Ignore Passive Aquatic Mobs
         if (isAxolotlIgnorePassivesEnabled && entity is Axolotl) {
             if (target is Fish || target is Squid || target is GlowSquid || target is Tadpole) {
                 event.isCancelled = true
@@ -358,16 +352,9 @@ class EntityTweaksListener(private val plugin: TweaksKompass) : Listener {
         }
 
         if (shouldDropXp) {
-            try {
-                val nmsEntity = (entity as CraftLivingEntity).handle
-                val nmsServerLevel = (entity.world as CraftWorld).handle
-                event.droppedExp = nmsEntity.getExperienceReward(nmsServerLevel, null)
-            } catch (ignored: Throwable) {
-                event.droppedExp = when (entity) {
-                    is AbstractCubeMob -> entity.size
-                    else -> 5
-                }
-            }
+            val nmsEntity = (entity as CraftLivingEntity).handle
+            val nmsServerLevel = (entity.world as CraftWorld).handle
+            event.droppedExp = nmsEntity.getExperienceReward(nmsServerLevel, null)
         }
     }
 
@@ -478,7 +465,7 @@ class EntityTweaksListener(private val plugin: TweaksKompass) : Listener {
         }
     }
 
-    // 9. Fast-Filtered Cleanup (Only touches map if map is non-empty and entity is a skeleton type)
+    // 9. Fast-Filtered Cleanup
     @EventHandler
     fun onEntityRemove(event: EntityRemoveFromWorldEvent) {
         if (skeletonShieldCooldowns.isNotEmpty() && SKELETON_SHIELD_TYPES.contains(event.entityType)) {

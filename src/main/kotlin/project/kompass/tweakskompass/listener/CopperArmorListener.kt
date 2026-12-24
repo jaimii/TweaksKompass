@@ -7,15 +7,15 @@ import org.bukkit.World
 import org.bukkit.entity.LivingEntity
 import org.bukkit.entity.Mob
 import org.bukkit.event.Listener
-import org.bukkit.plugin.java.JavaPlugin
 import org.bukkit.scheduler.BukkitRunnable
+import org.bukkit.scheduler.BukkitTask
+import project.kompass.tweakskompass.TweaksKompass
 import java.util.EnumSet
 import java.util.HashSet
-import java.util.Random
+import java.util.concurrent.ThreadLocalRandom
+import kotlin.math.floor
 
-class CopperArmorListener : Listener {
-
-    private val random = Random()
+class CopperArmorListener(private val plugin: TweaksKompass) : Listener {
 
     companion object {
         private val COPPER_ARMOR_MATERIALS: Set<Material> = EnumSet.of(
@@ -26,125 +26,138 @@ class CopperArmorListener : Listener {
         )
     }
 
-    fun startArmorCheckTask(plugin: JavaPlugin) {
-        object : BukkitRunnable() {
-            override fun run() {
-                val processed = HashSet<LivingEntity>()
+    private var armorCheckTask: BukkitTask? = null
+    private var particleTask: BukkitTask? = null
 
+    private var isEnabled = true
+    private var checkIntervalTicks = 600L
+    private var strikeChancePerPiece = 0.25
+    private var ambientSparks = true
+
+    init {
+        reloadConfig()
+    }
+
+    fun reloadConfig() {
+        val cfg = plugin.config
+        isEnabled = cfg.getBoolean("copper-armor.enabled", true)
+        val newInterval = cfg.getLong("copper-armor.check-interval", 600L).coerceAtLeast(20L)
+        strikeChancePerPiece = cfg.getDouble("copper-armor.strike-chance-per-piece", 0.25).coerceIn(0.0, 1.0)
+        ambientSparks = cfg.getBoolean("copper-armor.ambient-sparks", true)
+
+        val intervalChanged = newInterval != checkIntervalTicks
+        checkIntervalTicks = newInterval
+        if (armorCheckTask != null && intervalChanged) {
+            startArmorCheckTask()
+        }
+    }
+
+    fun startTasks() {
+        startArmorCheckTask()
+        startParticleTask()
+    }
+
+    fun stopTasks() {
+        armorCheckTask?.cancel()
+        armorCheckTask = null
+        particleTask?.cancel()
+        particleTask = null
+    }
+
+    private fun startArmorCheckTask() {
+        armorCheckTask?.cancel()
+        armorCheckTask = object : BukkitRunnable() {
+            override fun run() {
+                if (!isEnabled || strikeChancePerPiece <= 0.0) return
+
+                val processed = HashSet<LivingEntity>()
                 for (player in Bukkit.getOnlinePlayers()) {
                     val world = player.world
                     if (!world.hasStorm()) continue
 
-                    val playerHighestY = world.getHighestBlockYAt(player.location)
-                    if (player.location.blockY < playerHighestY) continue
-
-                    if (!processed.contains(player)) {
-                        processed.add(player)
+                    if (processed.add(player) && isExposedToSky(world, player)) {
                         checkAndStrike(player, world)
                     }
 
-                    val radius = 32.0
-                    for (nearby in player.getNearbyEntities(radius, radius, radius)) {
-                        if (nearby is Mob) {
-                            if (processed.contains(nearby)) continue
-                            processed.add(nearby)
-
-                            val mobHighestY = world.getHighestBlockYAt(nearby.location)
-                            if (nearby.location.blockY < mobHighestY) continue
-
+                    for (nearby in player.getNearbyEntities(32.0, 32.0, 32.0)) {
+                        if (nearby is Mob && processed.add(nearby) && isExposedToSky(world, nearby)) {
                             checkAndStrike(nearby, world)
                         }
                     }
                 }
             }
-        }.runTaskTimer(plugin, 600L, 600L) // Runs every 30 seconds
+        }.runTaskTimer(plugin, checkIntervalTicks, checkIntervalTicks)
     }
 
-    fun startParticleTask(plugin: JavaPlugin) {
-        object : BukkitRunnable() {
+    private fun startParticleTask() {
+        particleTask?.cancel()
+        particleTask = object : BukkitRunnable() {
             override fun run() {
-                val processed = HashSet<LivingEntity>()
+                if (!isEnabled || !ambientSparks) return
 
+                val processed = HashSet<LivingEntity>()
                 for (player in Bukkit.getOnlinePlayers()) {
                     val world = player.world
                     if (!world.hasStorm()) continue
 
-                    if (!processed.contains(player)) {
-                        processed.add(player)
-                        val playerHighestY = world.getHighestBlockYAt(player.location)
-                        if (player.location.blockY >= playerHighestY) {
-                            spawnCopperParticlesIfEligible(player, world)
-                        }
+                    if (processed.add(player) && isExposedToSky(world, player)) {
+                        spawnCopperParticlesIfEligible(player, world)
                     }
 
-                    val radius = 32.0
-                    for (nearby in player.getNearbyEntities(radius, radius, radius)) {
-                        if (nearby is Mob) {
-                            if (processed.contains(nearby)) continue
-                            processed.add(nearby)
-
-                            val mobHighestY = world.getHighestBlockYAt(nearby.location)
-                            if (nearby.location.blockY >= mobHighestY) {
-                                spawnCopperParticlesIfEligible(nearby, world)
-                            }
+                    for (nearby in player.getNearbyEntities(32.0, 32.0, 32.0)) {
+                        if (nearby is Mob && processed.add(nearby) && isExposedToSky(world, nearby)) {
+                            spawnCopperParticlesIfEligible(nearby, world)
                         }
                     }
                 }
             }
-        }.runTaskTimer(plugin, 10L, 10L) // Runs every 0.5 seconds
+        }.runTaskTimer(plugin, 10L, 10L)
+    }
+
+    private fun isExposedToSky(world: World, entity: LivingEntity): Boolean {
+        val highestY = world.getHighestBlockYAt(floor(entity.x).toInt(), floor(entity.z).toInt())
+        return floor(entity.y).toInt() >= highestY
+    }
+
+    private fun countCopperArmor(entity: LivingEntity): Int {
+        val equipment = entity.equipment ?: return 0
+        var count = 0
+        for (item in equipment.armorContents) {
+            if (item != null && COPPER_ARMOR_MATERIALS.contains(item.type)) {
+                count++
+            }
+        }
+        return count
     }
 
     private fun checkAndStrike(entity: LivingEntity, world: World) {
-        val equipment = entity.equipment ?: return
-
-        val armorContents = equipment.armorContents
-        var copperCount = 0
-        for (item in armorContents) {
-            if (item != null && isCopperArmor(item.type)) {
-                copperCount++
-            }
-        }
+        val copperCount = countCopperArmor(entity)
         if (copperCount == 0) return
 
-        val chance = copperCount * 0.25
-        if (random.nextDouble() < chance) {
+        val chance = (copperCount * strikeChancePerPiece).coerceAtMost(1.0)
+        if (ThreadLocalRandom.current().nextDouble() < chance) {
             world.strikeLightning(entity.location)
         }
     }
 
     private fun spawnCopperParticlesIfEligible(entity: LivingEntity, world: World) {
-        val equipment = entity.equipment ?: return
-
-        val armorContents = equipment.armorContents
-        var copperCount = 0
-        for (item in armorContents) {
-            if (item != null && isCopperArmor(item.type)) {
-                copperCount++
-            }
-        }
+        val copperCount = countCopperArmor(entity)
         if (copperCount == 0) return
 
-        var particleCount = copperCount * 2
-        if (copperCount == 4) {
-            particleCount = 10
-        }
-
-        val offsetX = 0.15 * copperCount
+        val particleCount = if (copperCount >= 4) 10 else copperCount * 2
+        val offsetXZ = 0.15 * copperCount
         val offsetY = entity.height / 2.0
-        val offsetZ = 0.15 * copperCount
 
         world.spawnParticle(
             Particle.ELECTRIC_SPARK,
-            entity.location.add(0.0, offsetY, 0.0),
+            entity.x,
+            entity.y + offsetY,
+            entity.z,
             particleCount,
-            offsetX,
+            offsetXZ,
             offsetY,
-            offsetZ,
+            offsetXZ,
             0.01
         )
-    }
-
-    private fun isCopperArmor(type: Material): Boolean {
-        return COPPER_ARMOR_MATERIALS.contains(type)
     }
 }
