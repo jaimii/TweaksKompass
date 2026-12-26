@@ -754,13 +754,18 @@ magical-campfire:
       message: "<aqua>The soul flame restores your energy.</aqua>"
 
 # =========================================================================
-# 23. MINECART SPEED & CHAIN LINKING
+# 23. MINECART SPEED, CRUISE STABILITY & CHAIN LINKING
 # =========================================================================
 minecart-settings:
   enabled: true
   # Maximum minecart speed handled plugin-side (Vanilla default is 0.4 blocks/tick ~ 8 m/s).
   # 1.0 is ~20 m/s (2.5x faster), 2.5 is ~50 m/s (6.25x faster).
   max-speed: 2.5
+  # Preserves cruising velocity on flat rails and restores full speed right after curves/slopes
+  # unless stopped by an unpowered powered rail or dead end.
+  maintain-velocity: true
+  # Safe speed used only while traversing 90-degree turns and slopes (0.4 prevents derailment/bounce-back)
+  safe-turn-slope-speed: 0.4
   # Right-click two minecarts with a Chain to link them into a train (Sneak + empty hand to unlink)
   chain-linking:
     enabled: true
